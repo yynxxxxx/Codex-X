@@ -1,12 +1,12 @@
-//! Stream JSONL through private disk snapshots. No conversation record or
-//! unknown JSON string is materialized in memory, including image/tool data.
+//! Validate JSONL with bounded buffers; rewrite snapshots stay on private disk.
+//! Large records and payload strings never require unbounded allocations.
 
 use crate::error::{CodexxError, Result};
 use crate::file_io::io_err;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
-use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
+use std::io::{BufRead, BufReader, Cursor, Read, Seek, SeekFrom, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -985,6 +985,109 @@ fn scan_records<R: Read, W: Write>(
     ))
 }
 
+fn inspect_record<R: Read + Seek>(
+    record: &mut R,
+    path: &Path,
+    target_provider: &str,
+    first_meta: &mut Option<FirstMeta>,
+) -> Result<(usize, usize)> {
+    record
+        .seek(SeekFrom::Start(0))
+        .map_err(|error| io_err(path, error))?;
+    match JsonReader::new(&mut *record, path).record_kind()? {
+        RecordKind::Other if first_meta.is_none() => {
+            Err(format_error(path, "缺少起始 session_meta"))
+        }
+        RecordKind::Metadata => {
+            record
+                .seek(SeekFrom::Start(0))
+                .map_err(|error| io_err(path, error))?;
+            let metadata = JsonReader::new(record, path).metadata()?;
+            if first_meta.is_none() {
+                *first_meta = Some(first_meta_from_metadata(&metadata, path)?);
+            }
+            Ok((
+                1,
+                usize::from(metadata.provider.as_deref() != Some(target_provider)),
+            ))
+        }
+        _ => Ok((0, 0)),
+    }
+}
+
+/// Inspection validates every byte with the same parser as the rewrite path,
+/// but ordinary records do not need a disk spool or a hash of rewritten output.
+/// Keep only a fixed-size prefix in memory; oversized records still use a
+/// private reusable spool so image/tool payloads never grow memory unboundedly.
+fn inspect_records<R: Read>(
+    reader: R,
+    path: &Path,
+    target_provider: &str,
+) -> Result<(FirstMeta, usize, usize)> {
+    let mut reader = BufReader::with_capacity(IO_BUFFER_BYTES, reader);
+    let mut line = Vec::with_capacity(IO_BUFFER_BYTES + 1);
+    // Drop the open file before its directory on Windows as well as Unix.
+    let mut spool: Option<(File, TempDir)> = None;
+    let mut first_meta = None;
+    let mut metadata_count = 0;
+    let mut mismatch_count = 0;
+    loop {
+        line.clear();
+        let count = reader
+            .by_ref()
+            .take((IO_BUFFER_BYTES + 1) as u64)
+            .read_until(b'\n', &mut line)
+            .map_err(|error| io_err(path, error))?;
+        if count == 0 {
+            break;
+        }
+        let (metadata, mismatches) = if count <= IO_BUFFER_BYTES {
+            inspect_record(
+                &mut Cursor::new(&line),
+                path,
+                target_provider,
+                &mut first_meta,
+            )?
+        } else {
+            if spool.is_none() {
+                let directory = private_directory("codex-x-rollout-inspect-", path)?;
+                let file = private_file(&directory.path().join("record.jsonl"))?;
+                spool = Some((file, directory));
+            }
+            let record = &mut spool.as_mut().unwrap().0;
+            record
+                .seek(SeekFrom::Start(0))
+                .map_err(|error| io_err(path, error))?;
+            record.set_len(0).map_err(|error| io_err(path, error))?;
+            record
+                .write_all(&line)
+                .map_err(|error| io_err(path, error))?;
+            if !line.ends_with(b"\n") {
+                loop {
+                    let buffer = reader.fill_buf().map_err(|error| io_err(path, error))?;
+                    if buffer.is_empty() {
+                        break;
+                    }
+                    let ending = buffer.iter().position(|byte| *byte == b'\n');
+                    let count = ending.map_or(buffer.len(), |index| index + 1);
+                    record
+                        .write_all(&buffer[..count])
+                        .map_err(|error| io_err(path, error))?;
+                    reader.consume(count);
+                    if ending.is_some() {
+                        break;
+                    }
+                }
+            }
+            inspect_record(record, path, target_provider, &mut first_meta)?
+        };
+        metadata_count += metadata;
+        mismatch_count += mismatches;
+    }
+    let first_meta = first_meta.ok_or_else(|| format_error(path, "缺少起始 session_meta"))?;
+    Ok((first_meta, metadata_count, mismatch_count))
+}
+
 /// Validate decoded JSONL with bounded memory. Compressed histories retain
 /// their exact original compressed bytes and receive a streamed compressed
 /// replacement, so ordinary hashes, atomic writes and rollback stay exact.
@@ -1029,7 +1132,6 @@ fn scan_rollout_stream_inner(
     ensure_current_rollout_representation(path)?;
     file.seek(SeekFrom::Start(0))
         .map_err(|error| io_err(path, error))?;
-    let directory = private_directory("codex-x-rollout-snapshot-", path)?;
     if !stage_changes {
         let mut raw_hash = Sha256::new();
         let reader = HashingReader {
@@ -1037,14 +1139,8 @@ fn scan_rollout_stream_inner(
             hash: &mut raw_hash,
         };
         let reader = decoded_rollout_reader(reader, path).map_err(|error| io_err(path, error))?;
-        let (first_meta, session_meta_count, mismatch_count, _, _) = scan_records(
-            reader,
-            path,
-            directory.path(),
-            target_provider,
-            None,
-            &mut std::io::sink(),
-        )?;
+        let (first_meta, session_meta_count, mismatch_count) =
+            inspect_records(reader, path, target_provider)?;
         return Ok(StreamedRollout {
             first_meta,
             session_meta_count,
@@ -1058,6 +1154,7 @@ fn scan_rollout_stream_inner(
             staged: None,
         });
     }
+    let directory = private_directory("codex-x-rollout-snapshot-", path)?;
     let extension = if is_compressed_rollout(path) {
         "jsonl.zst"
     } else {
@@ -1185,6 +1282,86 @@ mod tests {
             let length = remaining.min(buffer.len());
             file.write_all(&buffer[..length]).unwrap();
             remaining -= length;
+        }
+    }
+
+    #[test]
+    fn inspection_matches_rewrite_across_buffer_boundaries_and_spilled_records() {
+        let mut original = b"\r\n{\"payload\":{\"id\":\"thread\",\"cwd\":\"/tmp/project\",\"source\":\"cli\",\"model_provider\":\"custom\"},\"type\":\"session_meta\"}\n".to_vec();
+        for length in [
+            IO_BUFFER_BYTES - 1,
+            IO_BUFFER_BYTES,
+            IO_BUFFER_BYTES + 1,
+            IO_BUFFER_BYTES * 3,
+            IO_BUFFER_BYTES + 2,
+        ] {
+            let empty = b"{\"type\":\"event_msg\",\"payload\":{\"message\":\"\"}}\n";
+            let line = format!(
+                "{{\"type\":\"event_msg\",\"payload\":{{\"message\":\"{}\"}}}}\n",
+                "x".repeat(length - empty.len())
+            );
+            assert_eq!(line.len(), length);
+            original.extend_from_slice(line.as_bytes());
+        }
+        original.extend_from_slice(b"{\"type\":\"session_meta\",\"payload\":{\"id\":\"parent\",\"source\":\"subagent\",\"model_provider\":\"old\"}}\r\n{\"type\":\"session_meta\",\"payload\":{\"id\":\"thread\",\"model_provider\":\"custom\"}}");
+        for compressed in [false, true] {
+            let fixture = Fixture::bytes(&original);
+            let path = if compressed {
+                let path = fixture.path.with_extension("jsonl.zst");
+                fs::write(&path, zstd::stream::encode_all(&original[..], 1).unwrap()).unwrap();
+                fs::remove_file(&fixture.path).unwrap();
+                path
+            } else {
+                fixture.path.clone()
+            };
+            let initial_hash = file_hash(&path);
+            for target in ["custom", "replacement"] {
+                let checked =
+                    inspect_rollout_stream(&mut File::open(&path).unwrap(), &path, target).unwrap();
+                let staged =
+                    scan_rollout_stream(&mut File::open(&path).unwrap(), &path, target).unwrap();
+                assert_eq!(checked.session_meta_count, 3);
+                assert_eq!(
+                    checked.mismatch_count,
+                    if target == "custom" { 1 } else { 3 }
+                );
+                assert_eq!(checked.session_meta_count, staged.session_meta_count);
+                assert_eq!(checked.mismatch_count, staged.mismatch_count);
+                assert_eq!(checked.first_meta.id, "thread");
+                assert_eq!(checked.first_meta.cwd.as_deref(), Some("/tmp/project"));
+                assert!(!checked.first_meta.is_internal);
+                assert_eq!(checked.original_hash, initial_hash);
+                assert_eq!(checked.original_hash, staged.original_hash);
+                assert!(checked.staged.is_none());
+                assert_eq!(file_hash(&path), initial_hash);
+            }
+        }
+    }
+
+    #[test]
+    fn inspection_rejects_invalid_tail_on_both_sides_of_memory_threshold() {
+        let prefix = b"{\"type\":\"session_meta\",\"payload\":{\"id\":\"thread\",\"model_provider\":\"custom\"}}\n";
+        let mut tails = vec![
+            b"{\"x\":1,}".to_vec(),
+            b"{\"x\":\"\xff\"}".to_vec(),
+            b"{\"x\":\"\\uD800\"}".to_vec(),
+            b"null {}".to_vec(),
+            b"{\"type\":\"session_meta\",\"payload\":true}".to_vec(),
+        ];
+        tails
+            .push(format!("{{\"x\":\"{}\\uD800\"}}", "x".repeat(IO_BUFFER_BYTES * 2)).into_bytes());
+        tails.push(format!("{{\"x\":\"{}\"}} {{}}", "x".repeat(IO_BUFFER_BYTES * 2)).into_bytes());
+        for tail in tails {
+            let bytes = [prefix.as_slice(), &tail].concat();
+            let fixture = Fixture::bytes(&bytes);
+            assert!(fixture.scan("custom").is_err());
+            assert!(inspect_rollout_stream(
+                &mut File::open(&fixture.path).unwrap(),
+                &fixture.path,
+                "custom"
+            )
+            .is_err());
+            assert_eq!(fs::read(&fixture.path).unwrap(), bytes);
         }
     }
 
