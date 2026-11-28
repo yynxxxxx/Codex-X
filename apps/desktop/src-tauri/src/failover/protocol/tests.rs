@@ -492,3 +492,29 @@ fn json_stream_fallback_has_empty_added_items_before_deltas() {
         .unwrap();
     assert_eq!(part["part"]["text"], "");
 }
+
+#[test]
+fn request_conversion_preserves_call_id_less_context_outputs() {
+    // Codex 桌面端会注入不带 call_id 的“附加上下文”输出项（goal 目标、内置浏览器状态等）。
+    // 这类条目必须降级成文本上下文，而不是让整轮请求以“缺少 call_id”失败。
+    let body = json!({"model":"fixture","input":[
+        {"role":"user","content":"inspect this"},
+        {"type":"function_call","call_id":"call-1","name":"read","arguments":"{}"},
+        {"type":"function_call_output","call_id":"call-1","output":"file text"},
+        {"type":"function_call_output","name":"goal_objective","namespace":"agent","output":"reach the goal","metadata":{"additional_context_tool_output":true,"client_authored":false}}
+    ]});
+    let chat = request(UpstreamApi::ChatCompletions, body.clone());
+    let messages = chat["messages"].as_array().unwrap();
+    let last = messages.last().unwrap();
+    assert_eq!(last["role"], "user");
+    let content = last["content"].as_str().unwrap();
+    assert!(content.contains("reach the goal"), "{content}");
+    assert!(content.contains("goal_objective"), "{content}");
+    let anthropic = request(UpstreamApi::AnthropicMessages, body.clone());
+    let messages = anthropic["messages"].as_array().unwrap();
+    let last = messages.last().unwrap();
+    assert_eq!(last["role"], "user");
+    assert!(last.to_string().contains("reach the goal"));
+    let gemini = request(UpstreamApi::Gemini, body);
+    assert!(gemini.to_string().contains("reach the goal"));
+}
