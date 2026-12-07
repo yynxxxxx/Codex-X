@@ -37,6 +37,23 @@
 
 ---
 
+<a name="赞助鸣谢"></a>
+
+## ❤️ 赞助鸣谢
+
+> [成为 Codex-X 的赞助商](https://codex-x.site/community#sponsor)
+
+<details open>
+<summary>展开 / 收起赞助商介绍</summary>
+
+<p><a href="https://dimosky.com/"><img src="docs/sponsors/dimosky.svg" width="864" alt="AI 能量小店 · dimosky.com" /></a></p>
+
+感谢 **AI 能量小店** 赞助 Codex-X。小店提供 **ChatGPT Plus 和 Pro** 订阅购买与充值服务，支持开具发票。
+
+**[选购 ChatGPT Plus 官方直充月卡](https://dimosky.com/item/24)** · [访问小店](https://dimosky.com/)
+
+</details>
+
 ## Codex-X 是什么？
 
 当你同时使用 Codex 桌面端、CLI、第三方 API、Skills / MCP 和多套提示词时，配置很容易散落在不同文件里。Codex-X 把这些高频操作集中到一个桌面界面中，让当前状态看得见、常用操作点一下就能完成。
@@ -407,12 +424,6 @@ macOS 正式版 DMG 已通过 Apple 签名和公证。请按芯片架构选择 A
 ## 许可证
 
 本项目基于 [MIT License](https://github.com/yynxxxxx/Codex-X/blob/main/LICENSE) 开源。
-
-## 赞助鸣谢
-
-感谢 **[AI 能量小店](https://dimosky.com/)** 赞助 Codex-X。
-
-小店提供 ChatGPT Plus 和 Pro 订阅购买与充值服务，支持开具发票。[查看 ChatGPT Plus 官方直充月卡](https://dimosky.com/item/24)
 
 ## 致谢 / Thanks
 
