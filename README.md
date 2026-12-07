@@ -408,6 +408,12 @@ macOS 正式版 DMG 已通过 Apple 签名和公证。请按芯片架构选择 A
 
 本项目基于 [MIT License](https://github.com/yynxxxxx/Codex-X/blob/main/LICENSE) 开源。
 
+## 赞助鸣谢
+
+感谢 **[AI 能量小店](https://dimosky.com/)** 赞助 Codex-X。
+
+小店提供 ChatGPT Plus 和 Pro 订阅购买与充值服务，支持开具发票。[查看 ChatGPT Plus 官方直充月卡](https://dimosky.com/item/24)
+
 ## 致谢 / Thanks
 
 感谢 [LINUX DO 论坛](https://linux.do/) 社区的关注、反馈与支持。

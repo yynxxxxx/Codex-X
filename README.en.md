@@ -391,6 +391,12 @@ The macOS release DMGs are signed and notarized. Choose the Apple Silicon or Int
 
 This project is open-sourced under the [MIT License](https://github.com/yynxxxxx/Codex-X/blob/main/LICENSE).
 
+## Sponsors
+
+Thank you to **[AI 能量小店](https://dimosky.com/)** for sponsoring Codex-X.
+
+The store offers ChatGPT Plus and Pro subscription purchases and renewals. Invoices are available. [View the ChatGPT Plus monthly top-up](https://dimosky.com/item/24)
+
 ## Thanks
 
 Thanks to the [LINUX DO forum](https://linux.do/) community for attention, feedback, and support.
