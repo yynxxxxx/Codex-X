@@ -46,11 +46,17 @@
 <details open>
 <summary>Show / hide sponsor details</summary>
 
-<p><a href="https://dimosky.com/"><img src="docs/sponsors/dimosky.svg" width="864" alt="AI 能量小店 · dimosky.com" /></a></p>
-
-Thanks to **AI 能量小店** for sponsoring Codex-X. The store offers **ChatGPT Plus and Pro** subscriptions and renewals, with invoices available on request.
-
-**[Shop the ChatGPT Plus monthly top-up](https://dimosky.com/item/24)** · [Visit the store](https://dimosky.com/)
+<table>
+  <tr>
+    <td width="190" align="center" valign="middle">
+      <a href="https://dimosky.com/"><img src="docs/sponsors/dimosky.jpg" width="60" height="40" align="middle" alt="" />&nbsp; <strong>AI 能量小店</strong></a>
+    </td>
+    <td valign="middle">
+      Thanks to <strong>AI 能量小店</strong> for sponsoring Codex-X! The store offers <strong>ChatGPT Plus and Pro</strong> subscriptions and renewals. Invoices are available on request.
+      <br /><a href="https://dimosky.com/item/24">View the ChatGPT Plus monthly top-up</a>
+    </td>
+  </tr>
+</table>
 
 </details>
 
