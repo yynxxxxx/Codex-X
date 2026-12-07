@@ -46,11 +46,17 @@
 <details open>
 <summary>展开 / 收起赞助商介绍</summary>
 
-<p><a href="https://dimosky.com/"><img src="docs/sponsors/dimosky.svg" width="864" alt="AI 能量小店 · dimosky.com" /></a></p>
-
-感谢 **AI 能量小店** 赞助 Codex-X。小店提供 **ChatGPT Plus 和 Pro** 订阅购买与充值服务，支持开具发票。
-
-**[选购 ChatGPT Plus 官方直充月卡](https://dimosky.com/item/24)** · [访问小店](https://dimosky.com/)
+<table>
+  <tr>
+    <td width="190" align="center" valign="middle">
+      <a href="https://dimosky.com/"><img src="docs/sponsors/dimosky.jpg" width="60" height="40" align="middle" alt="" />&nbsp; <strong>AI 能量小店</strong></a>
+    </td>
+    <td valign="middle">
+      感谢 <strong>AI 能量小店</strong> 赞助 Codex-X！小店提供 <strong>ChatGPT Plus 和 Pro</strong> 订阅购买与充值服务，支持开具发票。
+      <br /><a href="https://dimosky.com/item/24">查看 ChatGPT Plus 官方直充月卡</a>
+    </td>
+  </tr>
+</table>
 
 </details>
 
