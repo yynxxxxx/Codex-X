@@ -43,9 +43,6 @@
 
 > [Become a Codex-X sponsor](https://codex-x.site/community#sponsor)
 
-<details open>
-<summary>Show / hide sponsor details</summary>
-
 <table>
   <tr>
     <td width="190" align="center" valign="middle">
@@ -57,8 +54,6 @@
     </td>
   </tr>
 </table>
-
-</details>
 
 ## What is Codex-X?
 

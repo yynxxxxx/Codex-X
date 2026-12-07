@@ -43,9 +43,6 @@
 
 > [成为 Codex-X 的赞助商](https://codex-x.site/community#sponsor)
 
-<details open>
-<summary>展开 / 收起赞助商介绍</summary>
-
 <table>
   <tr>
     <td width="190" align="center" valign="middle">
@@ -57,8 +54,6 @@
     </td>
   </tr>
 </table>
-
-</details>
 
 ## Codex-X 是什么？
 
