@@ -37,6 +37,23 @@
 
 ---
 
+<a name="sponsors"></a>
+
+## ❤️ Sponsors
+
+> [Become a Codex-X sponsor](https://codex-x.site/community#sponsor)
+
+<details open>
+<summary>Show / hide sponsor details</summary>
+
+<p><a href="https://dimosky.com/"><img src="docs/sponsors/dimosky.svg" width="864" alt="AI 能量小店 · dimosky.com" /></a></p>
+
+Thanks to **AI 能量小店** for sponsoring Codex-X. The store offers **ChatGPT Plus and Pro** subscriptions and renewals, with invoices available on request.
+
+**[Shop the ChatGPT Plus monthly top-up](https://dimosky.com/item/24)** · [Visit the store](https://dimosky.com/)
+
+</details>
+
 ## What is Codex-X?
 
 When you use Codex Desktop, the CLI, third-party APIs, and multiple prompts together, settings quickly become scattered across different files. Codex-X brings these frequent tasks into one desktop interface, so you can see the current state and complete common actions with a click.
@@ -390,12 +407,6 @@ The macOS release DMGs are signed and notarized. Choose the Apple Silicon or Int
 ## License
 
 This project is open-sourced under the [MIT License](https://github.com/yynxxxxx/Codex-X/blob/main/LICENSE).
-
-## Sponsors
-
-Thank you to **[AI 能量小店](https://dimosky.com/)** for sponsoring Codex-X.
-
-The store offers ChatGPT Plus and Pro subscription purchases and renewals. Invoices are available. [View the ChatGPT Plus monthly top-up](https://dimosky.com/item/24)
 
 ## Thanks
 
