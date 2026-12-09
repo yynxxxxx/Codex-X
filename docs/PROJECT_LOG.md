@@ -8,6 +8,14 @@
 
 日志不得包含 Token、认证文件内容、用户数据或仅适用于某台电脑的隐私路径。
 
+## 2026-11-28：Codex 桌面端附加上下文导致的“缺少 call_id”失败
+
+- 现象：使用本地路由、且上游为需要协议转换的 ChatCompletions/Anthropic/Gemini 时，部分轮次整轮失败，返回 `{"error":{"message":"工具调用或结果缺少 call_id","type":"codex_x_failover_error"}}`。失败发生在数十毫秒内，请求没有到达上游。
+- 根因：Codex 桌面端会注入“附加上下文”输入项，形如 `{"type":"function_call_output","name":"goal_objective","namespace":"agent","output":"…"}`，内置浏览器标签状态同理。它们不是任何工具调用的结果，因此不带 `call_id`；官方 Responses 后端把这类条目当上下文消费。`failover/protocol/mod.rs` 的 `input_messages()` 对所有 `function_call_output` / `custom_tool_call_output` 无条件调用 `call_id()`，于是整轮请求在本地被判成协议错误。
+- 处理：只在 `call_id` 缺失时降级——把 `name` 与 `output` 转成一条用户文本上下文继续转发。带 `call_id` 的输出项仍进入 `tool` 消息，其它转换错误继续原样报错，避免掩盖真实协议问题。
+- 验证：新增 `request_conversion_preserves_call_id_less_context_outputs`，覆盖 ChatCompletions、Anthropic、Gemini 三条转换路径。release 构建下 15 项协议测试通过；同一条无 `call_id` 请求在本地路由上修复前返回 400、修复后返回 200，正常请求前后均为 200。尚未在 Windows 与用户现场复测。
+- 遗留：其它“桌面端新注入且无法转换”的输入项类型仍走硬错误分支（例如将来的新工具或压缩条目）。本次不放宽，避免静默丢弃语义未知的条目。
+
 ## 2026-11-19：会话同步误报、首次提示词预览和 WSL 读取
 
 - 用户的同步前快照中，34 条未归档普通会话在正式桌面目录库中均已对齐，同目录开发版库少 13 条。按目录和表结构选定同步所用的目录库，检查、写入和复查采用相同选择。保留独立开发版库与双用途数据库中的线程索引处理。隔离回归验证了此布局，以及正式库确有差异时的修复和事务回滚。本机安装测试版的会话管理页显示 68 / 68 条、全部已同步。

@@ -283,8 +283,17 @@ fn input_messages(
                     append_part(&mut messages, "assistant", Part::Call {id, name, arguments});
                 }
                 "function_call_output" | "custom_tool_call_output" => {
-                    let id = call_id(item)?;
-                    append_part(&mut messages, "tool", Part::Result {id, output:item.get("output").cloned().unwrap_or(Value::Null)});
+                    match call_id(item) {
+                        Ok(id) => append_part(&mut messages, "tool", Part::Result {id, output:item.get("output").cloned().unwrap_or(Value::Null)}),
+                        Err(_) => {
+                            // Codex 桌面端会注入“附加上下文”输出项（goal 目标、内置浏览器标签状态等）：
+                            // 它们带有 name/namespace 与 output，却没有 call_id，本来就不是任何工具调用的结果。
+                            // 官方后端把这类条目当作上下文消费，这里同样降级成一条用户文本上下文，
+                            // 避免整轮请求被判成协议错误而直接失败。
+                            let text = additional_context_text(item);
+                            if !text.is_empty() { append_part(&mut messages, "user", Part::Text(text)); }
+                        }
+                    }
                 }
                 "reasoning" => {
                     if let Some(encoded) = item.get("encrypted_content").and_then(Value::as_str).filter(|s| !s.is_empty()) {
@@ -306,6 +315,21 @@ fn input_messages(
         return Err("转换后的对话为空，请输入对话内容".into());
     }
     Ok(messages)
+}
+
+fn additional_context_text(item: &Value) -> String {
+    let output = match item.get("output") {
+        Some(Value::String(text)) => text.clone(),
+        Some(Value::Null) | None => String::new(),
+        Some(other) => other.to_string(),
+    };
+    if output.trim().is_empty() {
+        return String::new();
+    }
+    match item.get("name").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+        Some(name) => format!("[附加上下文 {name}]\n{output}"),
+        None => format!("[附加上下文]\n{output}"),
+    }
 }
 
 fn call_id(item: &Value) -> std::result::Result<String, String> {
