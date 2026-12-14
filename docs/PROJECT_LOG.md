@@ -32,7 +32,8 @@
 - **验证与本机 macOS 实机安装验收**：
   - macOS arm64 本地全量锁版本验证通过：`cargo test --release --lib --locked -- --test-threads=1` **851 passed / 0 failed / 2 ignored**（零编译器警告）；`cargo clippy --all-targets --locked` 零错误；`npm --prefix apps/desktop run typecheck` 通过；`npm --prefix apps/desktop run build:renderer` 通过且无 >500 kB chunk 告警（主 JS `347.15 kB`，`vendor-react` `141.88 kB`，`vendor-icons` `19.04 kB`，`vendor-tauri` `3.47 kB`）；前端 Node 测试 **200 passed / 2 failed**（2 项失败为本机已安装 ChatGPT/Codex SDK 形状变化导致的既有失败，与修改前一致）；Python 测试 **27 passed / 0 failed**。
   - 本机使用 Tauri CLI 生成 release `Codex-X.app`：可执行文件由 `26,754,048` 字节降至 `19,685,408` 字节（缩减约 26.4%，`.app` 包由 27 MB 降至 20 MB）；ad-hoc 签名通过 `codesign --verify --deep --strict`，二进制 SHA256 `454dc3777ab6bd3b34ac21501ea9e93181e5502a5ecd634227e710f454585070`。先通过 `ditto` ZIP 备份并校验原已签名 v0.3.35 安装，再优雅退出旧进程、替换 `/Applications/Codex-X.app` 并启动：主窗口正常创建（`1400x751`），运行稳定、空载 CPU 0.0%、无崩溃日志，`config.toml` / `auth.json` 未被改动，`codexx.db` 权限已自动收敛为 `0600`。版本号暂沿用 `0.3.35`，未做 Apple 公证或真实上游联网验收。
-  - 本次改动停留在本地工作区，尚未提交、推送或发布；Windows 专属运行路径（`rundll32.exe` 打开链接、`taskkill` 清理进程树及 MSI 安装升级检查）未在 Windows 实机执行，需在后续 Windows runner / 实机上复核。
+  - [三平台 CI 49239406887](https://github.com/yynxxxxx/Codex-X/actions/runs/49239406887) 全部通过（前端/Python 脚本、Windows 脚本与编译检查、Linux/macOS `--release` Rust 单测与 Clippy）。
+  - [v0.3.36 正式发布](https://github.com/yynxxxxx/Codex-X/releases/tag/v0.3.36)及[四平台 Release 流水线 49241076050](https://github.com/yynxxxxx/Codex-X/actions/runs/49241076050) 首次运行全部通过并公开发布：Linux x64（9m41s）、macOS Apple Silicon（10m26s）、Windows x64（16m1s，含原生全量测试、MSI 正常/重复安装、历史 MSI 升级、应用启动及配置保留冒烟检查与便携包）、macOS Intel（16m44s，两架构 macOS 均通过签名、Apple 公证、staple 票据与 DMG 检查），以及发布后公开下载校验。公开资产共 10 项（无 EXE 安装包），公开 `latest.json` 已为 `0.3.36`，11 个平台键完整，所有 Windows 键统一指向 `Codex-X-0.3.36-windows-x64.msi`（`9,224,192` 字节）。Windows 真实用户的 Smart App Control 策略仍受未配置 Windows 发布者签名限制，需如实按安装说明处理。
 
 ## 2026-11-20：会话检查性能
 
