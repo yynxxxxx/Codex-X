@@ -8,6 +8,32 @@
 
 日志不得包含 Token、认证文件内容、用户数据或仅适用于某台电脑的隐私路径。
 
+## 2026-12-14：PR #81 / #78 审阅整合与全栈安全、稳定性及性能优化
+
+- **PR #81 / #78 整合与加固**：
+  - 整合 PR #81，在 MiniMax 国内版与国际版预设加入 `MiniMax-M4`（1,000,000 上下文）并补充预设测试。
+  - 基于 PR #78 实现无 `call_id` 附加上下文 `function_call_output` / `custom_tool_call_output`（如目标状态、浏览器标签状态）向用户上下文文本的降级转换，并补齐代码审查指出的三处边界缺陷：存在非空但格式错误的 `call_id` 仍显式报错；缺少 `call_id` 仅在具备 `metadata.additional_context_tool_output == true` 或非空 `name` 标记时降级，未标记的残缺输出仍拒绝；追踪 `pending_call_ids`，将夹在并行工具结果中间的附加上下文延后到同批次工具结果全部输出后再刷新，避免破坏 Anthropic/Chat/Gemini 的相邻工具结果约束；数组形态 `output` 干净提取文本。同步修复协议转换中仅工具调用助手消息 `content`、显式 `null` 可选参数透传/误报，以及流式工具调用首字节超时误判和 Gemini 独立 `thoughtSignature` 片段处理。
+- **后端安全与可靠性修复**：
+  - `open_url` 增加 `http/https` 严格白名单与控制字符校验；Windows 改用 `rundll32.exe url.dll,FileProtocolHandler` 消除 `cmd /C start` 命令注入风险；macOS `open` 增加 `--`。
+  - `restore_backup_inner` 仅在 `tracks_agents` 为真时同步/删除 `AGENTS.md`，避免恢复旧备份误删用户现有的 `AGENTS.md`；Unix 下备份 `auth.json` 与 `codexx.db`（含 `-wal`/`-shm`）收紧至 `0o600`。
+  - `redacted_auth_preview` 改为递归脱敏，覆盖嵌套 OAuth 凭据字段（`tokens.access_token`/`refresh_token`/`id_token`）。
+  - 远程探测客户端新增禁用跨源重定向的 `remote_client_no_redirect` 与 16 MiB 有界读取，避免探测跳转泄露自定义鉴权头或 OOM；Skill ZIP 解压与更新哈希增加条目数和解压字节上限防 Zip Bomb，并将更新检查从 `ureq` 切至共享 `reqwest` 以支持系统/SOCKS 代理并校验 GitHub 路径段；App Server 停止改用共享 `terminate_child` 避免 Windows 孙进程残留导致 `reader.join()` 挂死。
+- **后端并发与性能**：
+  - 本地故障转移代理将 8 线程 `accept() + 20ms` 轮询改为阻塞监听线程 + `mpsc::channel` 分发（空载 0 唤醒、关闭时自连接唤醒并同步回收监听线程），并在 `Shared` 缓存系统代理与 loopback `reqwest::Client` 复用 TLS/连接池；故障转移跳过协议不兼容的中间路由，仅保留每个 `provider_key` 最近一条历史恢复日志，`/v1/models` 转换返回正确累计 `success_count`。
+  - SQLite 新建/迁移库启用 `journal_mode = WAL` 与仅在 WAL 模式下设置 `synchronous = NORMAL`（不阻塞已初始化只读连接）；macOS `lsof` 检测改为每批 64 文件批量探测；用量统计索引化 `files_by_id` 并复用单行缓冲。
+- **前端状态、交互与渲染优化**：
+  - 修复供应商表单在 Headers 后台读取期间禁用输入框失焦、编辑 `config.toml` 每键重建 `ProviderHeadersControl` 导致失焦与重复 IPC、新建供应商自定义 Headers 被 `build_provider_toml_draft` 覆盖、原生在线更新检查失败弹窗打不开及重试被降级、删除当前活动供应商与检测态供应商测试的竞态与状态同步，以及 `UpdateDialog`/`SkillsMcpPage`/`UsageStatisticsPage`/`ProviderFailoverPage`/`PromptCategoryManager` 等交互缺陷。
+  - `ModalShell` 维护顶层栈（稳定 ref 依赖），`useConfigHealth` 改用弹窗订阅加 `body` 直接子节点监听替代全树 `subtree: true`；`Select` 用 `ResizeObserver` 与主题 `MutationObserver` 替代常驻 60fps `requestAnimationFrame`；`CodexLanguageControl` 与 `ProviderFailoverPage` 在窗口不可见时暂停轮询；`SessionManagementPage` / `main.tsx` 消除高频列表 O(N×M) 扫描；新增顶层 `AppErrorBoundary` 与安全 `localStorage` 封装；`vite.config.ts` 按 `vendor-react`/`vendor-icons`/`vendor-tauri` 拆分 JS chunk，保持单 CSS 与 `dark-theme.css` 层叠顺序不变。
+- **依赖精简、构建优化与 PR CI**：
+  - 迁移 `providers/store.rs` 最后一处 URL 解析及 `failover/proxy.rs` 测试客户端至共享 `reqwest`，从 `Cargo.toml` / `Cargo.lock` 完全移除冗余的 `ureq`（及其独立 HTTP/TLS 依赖树）；在 `Cargo.toml` 新增 `[profile.release]`（`lto = "thin"`、`strip = "symbols"`）。
+  - 清理 Rust 全部非 MSRV 相关的 Clippy 告警（`cargo clippy --all-targets --locked` 仅余 2 条保守保留的 `sessions/wsl.rs` 提示）。
+  - 从 `main.tsx` 抽离 `utils/storage.ts` 与深浅色适配的 `components/AppErrorBoundary.tsx`，为页面文案对象与模型 ID 列表增加 `useMemo`，并为隐藏态保持挂载的 `SessionManagementPage` / `SkillsMcpPage` 增加 `React.memo` 跳过后台无关重渲染。
+  - 新增 SHA 锁定的 GitHub Actions PR 校验工作流 `.github/workflows/ci.yml`（覆盖前端类型检查、Vite 构建、Node/Python 回归、Linux/macOS Rust Clippy 与单测、Windows PowerShell 脚本与 Rust 编译检查）。
+- **验证与本机 macOS 实机安装验收**：
+  - macOS arm64 本地全量锁版本验证通过：`cargo test --release --lib --locked -- --test-threads=1` **851 passed / 0 failed / 2 ignored**（零编译器警告）；`cargo clippy --all-targets --locked` 零错误；`npm --prefix apps/desktop run typecheck` 通过；`npm --prefix apps/desktop run build:renderer` 通过且无 >500 kB chunk 告警（主 JS `347.15 kB`，`vendor-react` `141.88 kB`，`vendor-icons` `19.04 kB`，`vendor-tauri` `3.47 kB`）；前端 Node 测试 **200 passed / 2 failed**（2 项失败为本机已安装 ChatGPT/Codex SDK 形状变化导致的既有失败，与修改前一致）；Python 测试 **27 passed / 0 failed**。
+  - 本机使用 Tauri CLI 生成 release `Codex-X.app`：可执行文件由 `26,754,048` 字节降至 `19,685,408` 字节（缩减约 26.4%，`.app` 包由 27 MB 降至 20 MB）；ad-hoc 签名通过 `codesign --verify --deep --strict`，二进制 SHA256 `454dc3777ab6bd3b34ac21501ea9e93181e5502a5ecd634227e710f454585070`。先通过 `ditto` ZIP 备份并校验原已签名 v0.3.35 安装，再优雅退出旧进程、替换 `/Applications/Codex-X.app` 并启动：主窗口正常创建（`1400x751`），运行稳定、空载 CPU 0.0%、无崩溃日志，`config.toml` / `auth.json` 未被改动，`codexx.db` 权限已自动收敛为 `0600`。版本号暂沿用 `0.3.35`，未做 Apple 公证或真实上游联网验收。
+  - 本次改动停留在本地工作区，尚未提交、推送或发布；Windows 专属运行路径（`rundll32.exe` 打开链接、`taskkill` 清理进程树及 MSI 安装升级检查）未在 Windows 实机执行，需在后续 Windows runner / 实机上复核。
+
 ## 2026-11-20：会话检查性能
 
 会话管理的只读检查现在在有界缓冲区解析不超过 64 KiB 的 JSONL 记录。更大的记录继续使用可复用的私有临时文件。原始文件摘要、整份日志验证及写入事务仍照常执行。
