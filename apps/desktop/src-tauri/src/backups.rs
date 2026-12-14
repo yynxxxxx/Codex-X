@@ -157,7 +157,13 @@ pub(crate) fn create_backup(codex_dir: &Path, action: &str) -> Result<Option<Str
         fs::copy(&cfg, dir.join("config.toml")).map_err(|e| io_err(&cfg, e))?;
     }
     if had_auth {
-        fs::copy(&auth, dir.join("auth.json")).map_err(|e| io_err(&auth, e))?;
+        let backup_auth = dir.join("auth.json");
+        fs::copy(&auth, &backup_auth).map_err(|e| io_err(&auth, e))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&backup_auth, fs::Permissions::from_mode(0o600));
+        }
     }
     if had_agents {
         fs::copy(&agents, dir.join(AGENTS_FILENAME)).map_err(|e| io_err(&agents, e))?;

@@ -2,7 +2,9 @@ use crate::error::{CodexxError, Result};
 use crate::failover::protocol::UpstreamApi;
 #[cfg(test)]
 use crate::remote::ensure_crypto_provider;
-use crate::remote::{remote_client, remote_request_error, RemoteSource};
+use crate::remote::{
+    read_bounded_utf8, remote_client_no_redirect, remote_request_error, RemoteSource,
+};
 use reqwest::blocking::Client;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use serde::{Deserialize, Serialize};
@@ -475,9 +477,12 @@ fn request_provider_models_with_headers(
         });
     }
 
-    let body = response
-        .text()
-        .map_err(|_| CodexxError::Config("模型列表读取失败".to_string()))?;
+    let body = read_bounded_utf8(
+        response,
+        16 * 1024 * 1024,
+        "模型列表响应超过 16 MiB 上限",
+        "模型列表读取失败",
+    )?;
     Ok(ProviderModelsAttempt::Success(ProviderModelsResult {
         models: parse_models_with_protocol(&body, protocol)?,
         status,
@@ -492,7 +497,7 @@ fn request_provider_models_with_protocol(
     config_text: Option<&str>,
 ) -> Result<ProviderModelsAttempt> {
     let protocol = UpstreamApi::from_provider(upstream_api, "responses")?;
-    let client = remote_client()?;
+    let client = remote_client_no_redirect()?;
     request_provider_models_with_protocol_client(&client, base_url, api_key, protocol, config_text)
 }
 

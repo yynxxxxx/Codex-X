@@ -1869,7 +1869,14 @@ fn restore_backup_inner(config_dir: Option<String>, backup_id: String) -> Result
         serde_json::from_slice::<serde_json::Value>(bytes)
             .map_err(|error| file_io::json_err(&dir.join("auth.json"), error))?;
     }
-    let backup_agents = declared_backup_file_snapshot(&backup_agents, backup_meta.had_agents)?;
+    let backup_agents = if backup_meta.tracks_agents {
+        Some(declared_backup_file_snapshot(
+            &backup_agents,
+            backup_meta.had_agents,
+        )?)
+    } else {
+        None
+    };
 
     ensure_directory(&codex_dir)?;
     let _live_lock = acquire_live_config_lock(&codex_dir)?;
@@ -1877,13 +1884,19 @@ fn restore_backup_inner(config_dir: Option<String>, backup_id: String) -> Result
     let restore_marker = create_backup(&codex_dir, "before-restore")?;
     let config_before = read_file_snapshot(&cfg)?;
     let auth_before = read_file_snapshot(&auth)?;
-    let agents_before = read_file_snapshot(&agents)?;
+    let agents_before = if backup_agents.is_some() {
+        read_file_snapshot(&agents)?
+    } else {
+        None
+    };
 
     let mut changes = Vec::new();
     let mutation = (|| -> Result<()> {
         changes.push(apply_file_change(&cfg, config_before, backup_config)?);
         changes.push(apply_file_change(&auth, auth_before, backup_auth)?);
-        changes.push(apply_file_change(&agents, agents_before, backup_agents)?);
+        if let Some(backup_agents) = backup_agents {
+            changes.push(apply_file_change(&agents, agents_before, backup_agents)?);
+        }
         Ok(())
     })();
     if let Err(error) = mutation {
@@ -1912,35 +1925,47 @@ async fn restore_backup(config_dir: Option<String>, backup_id: String) -> Result
     .map_err(|e| CodexxError::Config(format!("恢复备份失败: {e}")))?
 }
 
-#[tauri::command]
-fn open_url(url: String) -> std::result::Result<(), String> {
-    let trimmed = url.trim().to_string();
+fn validate_external_url(url: &str) -> std::result::Result<String, String> {
+    let trimmed = url.trim();
     if trimmed.is_empty() {
         return Err("URL 为空".to_string());
     }
+    if trimmed.bytes().any(|byte| byte.is_ascii_control()) {
+        return Err("URL 包含非法控制字符".to_string());
+    }
+    let parsed = reqwest::Url::parse(trimmed).map_err(|_| "URL 格式无效".to_string())?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+        return Err("仅支持打开 http:// 或 https:// 链接".to_string());
+    }
+    Ok(parsed.into())
+}
 
-    // Do not wait for the browser process. On Windows, waiting for `cmd /C start` can
-    // visibly freeze the WebView for a few seconds before the default browser appears.
+#[tauri::command]
+fn open_url(url: String) -> std::result::Result<(), String> {
+    let validated = validate_external_url(&url)?;
+
+    // Do not wait for the browser process. Avoid cmd.exe on Windows so URLs
+    // containing '&' query separators or shell metacharacters cannot inject commands.
     std::thread::spawn(move || {
         #[cfg(target_os = "macos")]
         {
-            let _ = Command::new("open").arg(&trimmed).spawn();
+            let _ = Command::new("open").arg("--").arg(&validated).spawn();
         }
 
         #[cfg(target_os = "windows")]
         {
             use std::os::windows::process::CommandExt;
             const CREATE_NO_WINDOW: u32 = 0x08000000;
-            let _ = Command::new("cmd")
+            let _ = Command::new("rundll32.exe")
                 .creation_flags(CREATE_NO_WINDOW)
-                .args(["/C", "start", ""])
-                .arg(&trimmed)
+                .arg("url.dll,FileProtocolHandler")
+                .arg(&validated)
                 .spawn();
         }
 
         #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
         {
-            let _ = Command::new("xdg-open").arg(&trimmed).spawn();
+            let _ = Command::new("xdg-open").arg(&validated).spawn();
         }
     });
 

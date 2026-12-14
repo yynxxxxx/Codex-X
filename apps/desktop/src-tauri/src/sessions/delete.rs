@@ -689,7 +689,6 @@ fn prepare_jsonl_cleanup(
         session_ids,
     )?;
     let consumed = reader.consumed;
-    drop(reader);
     if consumed != original_stamp.len
         || CleanupFileStamp::from_metadata(&source.metadata().map_err(|error| io_err(path, error))?)
             != original_stamp

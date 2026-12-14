@@ -91,7 +91,7 @@ impl From<&RoutingTuning> for CircuitBreakerConfig {
         Self {
             failure_threshold: config.circuit_failure_threshold,
             success_threshold: config.circuit_success_threshold,
-            timeout_seconds: config.circuit_timeout_seconds as u64,
+            timeout_seconds: config.circuit_timeout_seconds,
             error_rate_threshold: config.circuit_error_rate_threshold,
             min_requests: config.circuit_min_requests,
         }

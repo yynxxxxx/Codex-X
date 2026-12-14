@@ -67,8 +67,7 @@ fn app_server_error(value: &Value) -> Option<(i64, String)> {
 }
 
 fn stop_app_server_child(child: &mut Child) {
-    let _ = child.kill();
-    let _ = child.wait();
+    platform::terminate_child(child);
 }
 
 fn run_app_server_delete_attempt(

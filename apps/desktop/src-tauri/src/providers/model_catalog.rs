@@ -365,7 +365,7 @@ pub(crate) fn prepare_model_catalog(
 }
 
 fn persist_owned_catalog(codex_dir: &Path, catalog: &Value) -> Result<PathBuf> {
-    let filename = catalog_filename(&catalog)?;
+    let filename = catalog_filename(catalog)?;
     let directory = prepare_owned_directory(codex_dir)?;
     let path = directory.join(filename);
     match fs::symlink_metadata(&path) {

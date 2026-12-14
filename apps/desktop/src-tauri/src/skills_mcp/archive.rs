@@ -121,9 +121,16 @@ fn safe_directory(name: &str) -> Result<()> {
     Ok(())
 }
 
+const MAX_ARCHIVE_ENTRIES: usize = 4096;
+const MAX_ARCHIVE_UNCOMPRESSED_BYTES: u64 = 128 * 1024 * 1024;
+
 fn extract<R: Read + Seek>(reader: R, destination: &Path) -> Result<()> {
     let mut archive = zip::ZipArchive::new(reader).map_err(zip_error)?;
+    if archive.len() > MAX_ARCHIVE_ENTRIES {
+        return Err(invalid("ZIP 条目数量超过安全上限（最多 4096 项）"));
+    }
     let mut seen = HashSet::new();
+    let mut total_bytes: u64 = 0;
     for index in 0..archive.len() {
         let mut entry = archive.by_index(index).map_err(zip_error)?;
         let name = entry.name().trim_end_matches('/');
@@ -145,7 +152,13 @@ fn extract<R: Read + Seek>(reader: R, destination: &Path) -> Result<()> {
                 .create_new(true)
                 .open(&output)
                 .map_err(|error| io_err(&output, error))?;
-            std::io::copy(&mut entry, &mut file).map_err(|error| io_err(&output, error))?;
+            let remaining = MAX_ARCHIVE_UNCOMPRESSED_BYTES.saturating_sub(total_bytes);
+            let copied = std::io::copy(&mut entry.by_ref().take(remaining + 1), &mut file)
+                .map_err(|error| io_err(&output, error))?;
+            total_bytes = total_bytes.saturating_add(copied);
+            if total_bytes > MAX_ARCHIVE_UNCOMPRESSED_BYTES {
+                return Err(invalid("ZIP 解压总大小超过 128 MiB 上限"));
+            }
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;

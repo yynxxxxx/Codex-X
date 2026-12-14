@@ -339,7 +339,7 @@ mod tests {
         let fixture = TestDirectory::new();
         let directory = fixture.path.join("UnreadableDirectory");
         fs::create_dir(&directory).unwrap();
-        fs::set_permissions(&directory, fs::Permissions::from_mode(0)).unwrap();
+        fs::set_permissions(&directory, fs::Permissions::from_mode(0o0)).unwrap();
         let raw = directory.display().to_string();
         let readable_by_process = File::open(&directory).is_ok();
         let identity = directory_identity(&raw);

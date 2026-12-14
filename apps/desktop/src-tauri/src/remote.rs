@@ -1,9 +1,11 @@
 use crate::error::{CodexxError, Result};
+use std::io::Read;
 use std::sync::OnceLock;
 use std::time::Duration;
 
 const REMOTE_USER_AGENT: &str = "Codex-X";
 const REMOTE_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_REMOTE_TEXT_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct RemoteSource<'a> {
@@ -33,6 +35,40 @@ pub(crate) fn remote_client() -> Result<reqwest::blocking::Client> {
         .user_agent(REMOTE_USER_AGENT)
         .build()
         .map_err(|_| CodexxError::Config("网络客户端初始化失败".to_string()))
+}
+
+pub(crate) fn remote_client_no_redirect() -> Result<reqwest::blocking::Client> {
+    ensure_crypto_provider();
+    reqwest::blocking::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(REMOTE_TIMEOUT)
+        .user_agent(REMOTE_USER_AGENT)
+        .build()
+        .map_err(|_| CodexxError::Config("网络客户端初始化失败".to_string()))
+}
+
+pub(crate) fn read_bounded_utf8(
+    mut response: reqwest::blocking::Response,
+    limit: u64,
+    too_large_error: &str,
+    read_error: &str,
+) -> Result<String> {
+    if response
+        .content_length()
+        .is_some_and(|length| length > limit)
+    {
+        return Err(CodexxError::Config(too_large_error.to_string()));
+    }
+    let mut bytes = Vec::new();
+    response
+        .by_ref()
+        .take(limit + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| CodexxError::Config(read_error.to_string()))?;
+    if bytes.len() as u64 > limit {
+        return Err(CodexxError::Config(too_large_error.to_string()));
+    }
+    String::from_utf8(bytes).map_err(|_| CodexxError::Config(read_error.to_string()))
 }
 
 pub(crate) fn remote_request_error(
@@ -68,9 +104,12 @@ fn fetch_remote_text(source: &RemoteSource<'_>) -> Result<String> {
             status.as_u16()
         )));
     }
-    response
-        .text()
-        .map_err(|_| CodexxError::Config(format!("{} 响应读取失败", source.key)))
+    read_bounded_utf8(
+        response,
+        MAX_REMOTE_TEXT_BYTES,
+        &format!("{} 响应内容超过 16 MiB 上限", source.key),
+        &format!("{} 响应读取失败", source.key),
+    )
 }
 
 pub(crate) fn fetch_first_valid<T, Parse>(sources: &[RemoteSource<'_>], parse: Parse) -> Result<T>
@@ -164,7 +203,10 @@ mod tests {
             }
         };
         stream
-            .set_read_timeout(Some(Duration::from_secs(2)))
+            .set_nonblocking(false)
+            .expect("set stream blocking");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
             .expect("set read timeout");
         let mut request = [0_u8; 8192];
         let read = stream.read(&mut request).expect("read proxy request");

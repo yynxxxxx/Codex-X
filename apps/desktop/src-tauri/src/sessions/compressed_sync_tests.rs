@@ -162,15 +162,14 @@ fn compressed_archive_and_internal_threads_are_not_promoted_or_modified() {
     assert_eq!(fs::read(&internal).unwrap(), internal_bytes);
     assert!(catalog_provider_and_visibility(&catalog, internal_id).is_none());
     assert!(catalog_provider_and_visibility(&catalog, archived_id).is_none());
-    assert_eq!(
+    assert!(
         result
             .status
             .sessions
             .iter()
             .find(|row| row.id == internal_id)
             .unwrap()
-            .is_subagent,
-        true
+            .is_subagent
     );
     assert!(!logical.exists());
     assert!(compressed.exists());

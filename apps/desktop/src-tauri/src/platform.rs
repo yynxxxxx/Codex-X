@@ -153,7 +153,7 @@ fn wait_for_child_exit(child: &mut Child, deadline: Instant) {
     }
 }
 
-fn terminate_child(child: &mut Child) {
+pub(crate) fn terminate_child(child: &mut Child) {
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;

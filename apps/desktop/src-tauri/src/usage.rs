@@ -824,13 +824,22 @@ fn parse_record_slice(bytes: &[u8]) -> std::result::Result<Option<LogRecord>, se
     }
 }
 
+#[cfg(test)]
 fn read_log_record(reader: &mut impl BufRead) -> std::io::Result<ParsedLine> {
     let mut bytes = Vec::new();
+    read_log_record_into(reader, &mut bytes)
+}
+
+fn read_log_record_into(
+    reader: &mut impl BufRead,
+    bytes: &mut Vec<u8>,
+) -> std::io::Result<ParsedLine> {
+    bytes.clear();
     loop {
         let buffer = reader.fill_buf()?;
         if buffer.is_empty() {
             return Ok(ParsedLine {
-                record: parse_record_slice(&bytes),
+                record: parse_record_slice(bytes),
                 consumed: bytes.len() as u64,
                 terminated: false,
             });
@@ -866,7 +875,7 @@ fn read_log_record(reader: &mut impl BufRead) -> std::io::Result<ParsedLine> {
         reader.consume(count);
         if newline.is_some() {
             return Ok(ParsedLine {
-                record: parse_record_slice(&bytes),
+                record: parse_record_slice(bytes),
                 consumed: bytes.len() as u64,
                 terminated: true,
             });
@@ -921,6 +930,7 @@ fn parse_file(
     file.seek(SeekFrom::Start(offset))
         .map_err(|error| io_error(path, error))?;
     let mut reader = BufReader::new(file);
+    let mut line_buffer = Vec::new();
     let mut complete = true;
     loop {
         if offset >= stamp.len {
@@ -930,7 +940,8 @@ fn parse_file(
             complete = false;
             break;
         }
-        let line = read_log_record(&mut reader).map_err(|error| io_error(path, error))?;
+        let line = read_log_record_into(&mut reader, &mut line_buffer)
+            .map_err(|error| io_error(path, error))?;
         if line.consumed == 0 {
             break;
         }
@@ -1034,6 +1045,7 @@ fn parse_compressed_file(
     }
     parsed.pending_line = false;
     let mut reader = BufReader::new(decoder);
+    let mut line_buffer = Vec::new();
     let mut complete = true;
     loop {
         // Reading through EOF also validates the final compressed frame. A
@@ -1049,7 +1061,8 @@ fn parse_compressed_file(
             complete = false;
             break;
         }
-        let line = read_log_record(&mut reader).map_err(|error| io_error(path, error))?;
+        let line = read_log_record_into(&mut reader, &mut line_buffer)
+            .map_err(|error| io_error(path, error))?;
         if line.consumed == 0 {
             break;
         }
@@ -1426,7 +1439,7 @@ fn same_usage_record(first: &TokenEvent, other: &TokenEvent) -> bool {
 fn verified_inherited_baseline(
     id: &str,
     session: &SessionLog,
-    cache: &DirectoryCache,
+    files_by_id: &HashMap<&str, Vec<(&PathBuf, &CachedFile)>>,
 ) -> Option<Counters> {
     if !session.replays_parent || session.invalid_parent {
         return None;
@@ -1451,10 +1464,11 @@ fn verified_inherited_baseline(
     {
         return None;
     }
+    let child_files = files_by_id.get(id)?;
+    let parent_files = files_by_id.get(parent)?;
     let mut verified = false;
-    for child in cache.files.values().filter(|entry| {
-        entry.parsed.id.as_deref() == Some(id)
-            && entry.parsed.forked_from_id.as_deref() == Some(parent)
+    for (_, child) in child_files.iter().filter(|(_, entry)| {
+        entry.parsed.forked_from_id.as_deref() == Some(parent)
             && entry
                 .parsed
                 .events
@@ -1467,10 +1481,8 @@ fn verified_inherited_baseline(
         let boundary = base.end_byte_offset.filter(|offset| *offset > 0)?;
         base.end_ordinal_exclusive.filter(|ordinal| *ordinal > 0)?;
         let mut matched_segment = false;
-        for (path, source) in &cache.files {
-            if source.parsed.id.as_deref() != Some(parent)
-                || rollout_segment_ids(path) != Some((parent, segment))
-            {
+        for (path, source) in parent_files {
+            if rollout_segment_ids(path) != Some((parent, segment)) {
                 continue;
             }
             // offset is the last completely parsed decoded-record boundary,
@@ -1698,6 +1710,12 @@ where
     let range_end = now.with_timezone(&Utc);
     let indexed_identities = crate::sessions::usage_thread_identities(codex_dir);
     let sessions = combine_files(cache, &mut coverage, &indexed_identities);
+    let mut files_by_id: HashMap<&str, Vec<(&PathBuf, &CachedFile)>> = HashMap::new();
+    for (path, entry) in &cache.files {
+        if let Some(id) = entry.parsed.id.as_deref() {
+            files_by_id.entry(id).or_default().push((path, entry));
+        }
+    }
     let identities = conversation_identities(&sessions, indexed_identities);
     let mut total = Bucket::default();
     let mut days: BTreeMap<NaiveDate, Bucket> = BTreeMap::new();
@@ -1724,7 +1742,7 @@ where
         // A replayed token prefix already establishes its own baseline. Do not
         // also apply the paginated checkpoint or count the copied last request.
         let inherited_baseline = (prefix == 0)
-            .then(|| verified_inherited_baseline(id, session, cache))
+            .then(|| verified_inherited_baseline(id, session, &files_by_id))
             .flatten();
         let (events, issues) = measured_events(session, prefix, inherited_baseline);
         regressions += issues.regressions;

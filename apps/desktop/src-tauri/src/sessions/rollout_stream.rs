@@ -918,6 +918,8 @@ pub(super) fn read_first_meta<R: Read>(reader: R, path: &Path) -> Result<FirstMe
     }
 }
 
+type ScanRecordsOutput = (FirstMeta, usize, usize, [u8; 32], [u8; 32]);
+
 fn scan_records<R: Read, W: Write>(
     reader: R,
     path: &Path,
@@ -925,7 +927,7 @@ fn scan_records<R: Read, W: Write>(
     target_provider: &str,
     mut original: Option<&mut File>,
     next: &mut W,
-) -> Result<(FirstMeta, usize, usize, [u8; 32], [u8; 32])> {
+) -> Result<ScanRecordsOutput> {
     let provider_json = serde_json::to_vec(target_provider)
         .map_err(|_| format_error(path, "目标 Provider 无法编码"))?;
     let mut original_hash = Sha256::new();
@@ -1743,7 +1745,7 @@ mod tests {
         // growth across IO-buffer boundaries, and an empty CRLF record.
         let mut large = vec![b'x'; IO_BUFFER_BYTES * 2 + 17];
         large.push(b'\n');
-        let records = vec![
+        let records = [
             b"first same\n".to_vec(),
             b"other same\n".to_vec(),
             b"x\n".to_vec(),

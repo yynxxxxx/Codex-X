@@ -5007,3 +5007,76 @@ fn local_session_delete_does_not_follow_rollout_directory_symlinks() {
     let _ = fs::remove_dir_all(codex_dir);
     let _ = fs::remove_dir_all(outside_dir);
 }
+
+#[test]
+fn validate_external_url_allows_http_https_and_rejects_dangerous_schemes() {
+    assert_eq!(
+        validate_external_url("https://github.com/yynxxxxx/Codex-X/releases?a=1&b=2").unwrap(),
+        "https://github.com/yynxxxxx/Codex-X/releases?a=1&b=2"
+    );
+    assert_eq!(
+        validate_external_url("http://example.com/docs").unwrap(),
+        "http://example.com/docs"
+    );
+    for invalid in [
+        "",
+        "   ",
+        "file:///etc/passwd",
+        "javascript:alert(1)",
+        "ms-msdt:/id",
+        "calc.exe",
+        "-a Calculator",
+        "https://example.com/\r\ncalc.exe",
+    ] {
+        assert!(
+            validate_external_url(invalid).is_err(),
+            "expected URL to be rejected: {invalid}"
+        );
+    }
+}
+
+#[test]
+fn restore_legacy_backup_without_tracks_agents_preserves_existing_agents_file() {
+    let _guard = app_db::test_db_guard();
+    let codex_dir = temp_codex_dir("legacy-backup-agents-preserved");
+    let cfg = config_path(&codex_dir);
+    let agents = agents_path(&codex_dir);
+    write_text(&cfg, "model = \"new-model\"\n").expect("write current config");
+    write_text(&agents, "# User custom instructions\nkeep me\n").expect("write current AGENTS.md");
+
+    let backup_id = "20260101-000000-0-legacy".to_string();
+    let backup_dir = action_backup_root(&codex_dir)
+        .expect("backup root")
+        .join(&backup_id);
+    fs::create_dir_all(&backup_dir).expect("create legacy backup dir");
+    write_text(&backup_dir.join("config.toml"), "model = \"old-model\"\n")
+        .expect("write legacy config backup");
+    write_json(
+        &backup_dir.join("meta.json"),
+        &json!({
+            "id": backup_id,
+            "action": "switch-provider",
+            "createdAt": "2026-01-01T00:00:00+08:00",
+            "codexDir": codex_dir.display().to_string(),
+            "configPath": cfg.display().to_string(),
+            "authPath": auth_path(&codex_dir).display().to_string(),
+            "hadConfig": true,
+            "hadAuth": false
+        }),
+    )
+    .expect("write legacy meta without tracksAgents");
+
+    let result = restore_backup_inner(Some(codex_dir.display().to_string()), backup_id)
+        .expect("restore legacy backup");
+    assert!(result.ok);
+    assert_eq!(
+        fs::read_to_string(&cfg).expect("read restored config"),
+        "model = \"old-model\"\n"
+    );
+    assert_eq!(
+        fs::read_to_string(&agents).expect("existing AGENTS.md must be preserved"),
+        "# User custom instructions\nkeep me\n"
+    );
+
+    let _ = fs::remove_dir_all(codex_dir);
+}

@@ -243,8 +243,7 @@ pub(crate) fn canonical_provider_base_url(input: &str) -> String {
         return String::new();
     }
 
-    if let Ok(parsed) = ureq::get(trimmed).request_url() {
-        let url = parsed.as_url();
+    if let Ok(url) = reqwest::Url::parse(trimmed) {
         if let Some(host) = url.host_str() {
             let mut canonical = format!("{}://", url.scheme().to_ascii_lowercase());
             if !url.username().is_empty() {

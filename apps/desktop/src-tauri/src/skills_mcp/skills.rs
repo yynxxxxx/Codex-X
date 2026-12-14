@@ -209,8 +209,7 @@ pub(crate) fn normalize_legacy_zip_skill_dirs(base: &Path) -> Result<()> {
     Ok(())
 }
 
-fn save_managed_skill(skill: &ManagedSkill) -> Result<()> {
-    let conn = open_db()?;
+fn save_managed_skill_on_connection(conn: &Connection, skill: &ManagedSkill) -> Result<()> {
     conn.execute(
         "INSERT INTO managed_skills (id, name, description, directory, source_path, content_hash, enabled, updated_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
@@ -405,6 +404,31 @@ fn ccswitch_skill_meta_by_directory() -> Result<HashMap<String, CcSwitchSkillMet
     Ok(out)
 }
 
+fn valid_github_segment(segment: &str) -> bool {
+    !segment.is_empty()
+        && segment != "."
+        && segment != ".."
+        && segment
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+}
+
+fn valid_github_branch(branch: &str) -> bool {
+    !branch.is_empty()
+        && !branch.starts_with('/')
+        && !branch.ends_with('/')
+        && !branch.contains("..")
+        && !branch.contains('\\')
+        && branch.split('/').all(|segment| {
+            !segment.is_empty()
+                && segment != "."
+                && segment != ".."
+                && segment
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+        })
+}
+
 fn download_repo_skill_hashes(
     owner: &str,
     repo: &str,
@@ -412,18 +436,48 @@ fn download_repo_skill_hashes(
 ) -> std::result::Result<HashMap<String, String>, String> {
     use sha2::{Digest, Sha256};
     const MAX_ZIP_BYTES: u64 = 100 * 1024 * 1024;
-    let url = format!("https://github.com/{owner}/{repo}/archive/refs/heads/{branch}.zip");
-    let agent = ureq::AgentBuilder::new()
+    const MAX_ENTRIES: usize = 8192;
+    const MAX_UNCOMPRESSED_BYTES: u64 = 256 * 1024 * 1024;
+    if !valid_github_segment(owner)
+        || !valid_github_segment(repo)
+        || !valid_github_branch(branch)
+    {
+        return Err("无效的 GitHub 仓库或分支名称".to_string());
+    }
+    let encoded_branch = branch
+        .split('/')
+        .map(|part| {
+            percent_encoding::utf8_percent_encode(part, percent_encoding::NON_ALPHANUMERIC)
+                .to_string()
+        })
+        .collect::<Vec<_>>()
+        .join("/");
+    let url = format!("https://github.com/{owner}/{repo}/archive/refs/heads/{encoded_branch}.zip");
+    crate::remote::ensure_crypto_provider();
+    let client = reqwest::blocking::Client::builder()
         .timeout(std::time::Duration::from_secs(18))
-        .build();
-    let response = agent
+        .user_agent("Codex-X")
+        .build()
+        .map_err(|_| "网络客户端初始化失败".to_string())?;
+    let mut response = client
         .get(&url)
-        .set("User-Agent", "Codex-X")
-        .call()
-        .map_err(|e| format!("下载 {owner}/{repo}@{branch} 失败: {e}"))?;
+        .send()
+        .map_err(|_| format!("下载 {owner}/{repo}@{branch} 失败"))?;
+    if !response.status().is_success() {
+        return Err(format!(
+            "下载 {owner}/{repo}@{branch} 失败（HTTP {}）",
+            response.status().as_u16()
+        ));
+    }
+    if response
+        .content_length()
+        .is_some_and(|length| length > MAX_ZIP_BYTES)
+    {
+        return Err(format!("{owner}/{repo}@{branch} ZIP 超过 100MB"));
+    }
     let mut bytes = Vec::new();
     response
-        .into_reader()
+        .by_ref()
         .take(MAX_ZIP_BYTES + 1)
         .read_to_end(&mut bytes)
         .map_err(|e| format!("读取 {owner}/{repo}@{branch} ZIP 失败: {e}"))?;
@@ -433,9 +487,13 @@ fn download_repo_skill_hashes(
 
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes))
         .map_err(|e| format!("解析 {owner}/{repo}@{branch} ZIP 失败: {e}"))?;
-    let mut files = Vec::<(String, Vec<u8>)>::new();
+    if archive.len() > MAX_ENTRIES {
+        return Err(format!("{owner}/{repo}@{branch} ZIP 条目数超过上限"));
+    }
+    let mut entries = Vec::<(String, usize)>::new();
+    let mut prefixes = HashMap::<String, String>::new();
     for i in 0..archive.len() {
-        let mut file = archive
+        let file = archive
             .by_index(i)
             .map_err(|e| format!("读取 ZIP 条目失败: {e}"))?;
         if file.is_dir() {
@@ -451,42 +509,49 @@ fn download_repo_skill_hashes(
         {
             continue;
         }
-        let mut data = Vec::new();
-        file.read_to_end(&mut data)
-            .map_err(|e| format!("读取 ZIP 文件失败: {e}"))?;
-        files.push((normalized, data));
-    }
-
-    let mut prefixes = HashMap::<String, String>::new();
-    for (path, _) in &files {
-        if !path.ends_with("/SKILL.md") && path != "SKILL.md" {
-            continue;
+        if normalized.ends_with("/SKILL.md") {
+            if let Some(prefix) = normalized.strip_suffix("/SKILL.md") {
+                if let Some(name) = prefix.rsplit('/').next() {
+                    prefixes.insert(name.to_ascii_lowercase(), prefix.to_string());
+                }
+            }
         }
-        let Some(prefix) = path.strip_suffix("/SKILL.md") else {
-            continue;
-        };
-        let Some(name) = prefix.rsplit('/').next() else {
-            continue;
-        };
-        prefixes.insert(name.to_ascii_lowercase(), prefix.to_string());
+        entries.push((normalized, i));
     }
 
+    let mut total_uncompressed: u64 = 0;
+    let mut buffer = [0u8; 64 * 1024];
     let mut hashes = HashMap::new();
     for (skill_name, prefix) in prefixes {
         let prefix_with_slash = format!("{prefix}/");
-        let mut scoped = files
+        let mut scoped = entries
             .iter()
-            .filter_map(|(path, data)| {
+            .filter_map(|(path, idx)| {
                 path.strip_prefix(&prefix_with_slash)
-                    .map(|rel| (rel.to_string(), data.as_slice()))
+                    .map(|rel| (rel.to_string(), *idx))
             })
             .collect::<Vec<_>>();
         scoped.sort_by(|a, b| a.0.cmp(&b.0));
         let mut hasher = Sha256::new();
-        for (rel, data) in scoped {
+        for (rel, idx) in scoped {
+            let mut file = archive
+                .by_index(idx)
+                .map_err(|e| format!("读取 ZIP 文件失败: {e}"))?;
             hasher.update(rel.as_bytes());
             hasher.update(b"\0");
-            hasher.update(data);
+            loop {
+                let n = file
+                    .read(&mut buffer)
+                    .map_err(|e| format!("读取 ZIP 文件失败: {e}"))?;
+                if n == 0 {
+                    break;
+                }
+                total_uncompressed = total_uncompressed.saturating_add(n as u64);
+                if total_uncompressed > MAX_UNCOMPRESSED_BYTES {
+                    return Err(format!("{owner}/{repo}@{branch} ZIP 解压大小超过 256MB"));
+                }
+                hasher.update(&buffer[..n]);
+            }
             hasher.update(b"\0");
         }
         hashes.insert(skill_name, format!("{:x}", hasher.finalize()));
@@ -541,7 +606,7 @@ pub(crate) fn check_skill_updates_inner(config_dir: Option<String>) -> Result<Sk
         } else {
             local_status
         };
-        save_managed_skill(skill)?;
+        save_managed_skill_on_connection(&conn, skill)?;
     }
     Ok(next)
 }

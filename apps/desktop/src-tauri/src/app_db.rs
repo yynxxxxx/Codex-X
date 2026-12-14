@@ -35,8 +35,15 @@ impl DatabaseInitializer {
         let conn = Connection::open(path).map_err(|e| CodexxError::Database(e.to_string()))?;
         conn.busy_timeout(Duration::from_secs(5))
             .map_err(|e| CodexxError::Database(e.to_string()))?;
+        restrict_db_permissions(path);
 
         if schema_is_current(&conn)? {
+            let mode: String = conn
+                .pragma_query_value(None, "journal_mode", |row| row.get(0))
+                .unwrap_or_default();
+            if mode.eq_ignore_ascii_case("wal") {
+                let _ = conn.pragma_update(None, "synchronous", "NORMAL");
+            }
             return Ok(conn);
         }
 
@@ -50,6 +57,9 @@ impl DatabaseInitializer {
         if !schema_is_current(&conn)? {
             migrate_schema(&conn, initialize)?;
         }
+        let _ = conn.pragma_update(None, "journal_mode", "WAL");
+        let _ = conn.pragma_update(None, "synchronous", "NORMAL");
+        restrict_db_permissions(path);
         Ok(conn)
     }
 }
@@ -98,6 +108,23 @@ fn database_initializer() -> &'static DatabaseInitializer {
     INITIALIZER.get_or_init(DatabaseInitializer::new)
 }
 
+#[cfg(unix)]
+fn restrict_db_permissions(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    for candidate in [
+        path.to_path_buf(),
+        PathBuf::from(format!("{}-wal", path.display())),
+        PathBuf::from(format!("{}-shm", path.display())),
+    ] {
+        if candidate.exists() {
+            let _ = std::fs::set_permissions(&candidate, std::fs::Permissions::from_mode(0o600));
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn restrict_db_permissions(_path: &Path) {}
+
 #[cfg(test)]
 pub(crate) fn test_db_guard() -> std::sync::MutexGuard<'static, ()> {
     use std::sync::{Mutex, OnceLock};
@@ -105,7 +132,7 @@ pub(crate) fn test_db_guard() -> std::sync::MutexGuard<'static, ()> {
     TEST_DB_LOCK
         .get_or_init(|| Mutex::new(()))
         .lock()
-        .expect("test app database lock poisoned")
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 fn db_path() -> Result<PathBuf> {

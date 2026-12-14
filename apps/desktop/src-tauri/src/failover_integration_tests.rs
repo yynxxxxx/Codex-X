@@ -8,10 +8,13 @@ struct OwnedRouteFixture {
 
 impl OwnedRouteFixture {
     fn new() -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
         let unique = format!(
-            "{}-{}",
+            "{}-{}-{}",
             std::process::id(),
-            Local::now().timestamp_nanos_opt().unwrap()
+            Local::now().timestamp_nanos_opt().unwrap(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
         );
         let dir = std::env::temp_dir().join(format!("codex-x-failover-integration-{unique}"));
         fs::create_dir_all(&dir).expect("create isolated Codex directory");
@@ -77,6 +80,7 @@ impl Drop for OwnedRouteFixture {
 
 #[test]
 fn managed_route_state_detection_and_drafts_use_original_provider_without_writes() {
+    let _guard = app_db::test_db_guard();
     let fixture = OwnedRouteFixture::new();
     let mut detected = providers::detected_live_custom_provider(&fixture.dir)
         .expect("detect logical provider")
@@ -111,6 +115,7 @@ fn managed_route_state_detection_and_drafts_use_original_provider_without_writes
 
 #[test]
 fn cached_managed_toml_submission_restores_owned_route_but_preserves_new_api_key() {
+    let _guard = app_db::test_db_guard();
     let fixture = OwnedRouteFixture::new();
     for (input_key, expected_key) in [
         (
@@ -155,6 +160,7 @@ fn cached_managed_toml_submission_restores_owned_route_but_preserves_new_api_key
 
 #[test]
 fn read_unwrap_handles_multiple_owned_tables_before_detecting_selected_provider() {
+    let _guard = app_db::test_db_guard();
     let mut fixture = OwnedRouteFixture::new();
     let second_original = "name = \"Inactive\"\nbase_url = \"https://secondary.example.test/v1\"\nwire_api = \"responses\"\nrequires_openai_auth = false\nexperimental_bearer_token = \"secondary-test-key\"\n";
     fixture.raw.push_str("\n[model_providers.inactive]\nname = \"Inactive\"\nbase_url = \"http://127.0.0.1:45556/v1\"\nwire_api = \"responses\"\nrequires_openai_auth = false\nexperimental_bearer_token = \"secondary-local-token\"\n");

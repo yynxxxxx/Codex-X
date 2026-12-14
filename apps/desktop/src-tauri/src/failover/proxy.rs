@@ -119,7 +119,7 @@ struct Configuration {
 }
 
 struct Shared {
-    listener: Mutex<Option<TcpListener>>,
+    acceptor: Mutex<Option<thread::JoinHandle<()>>>,
     configuration: RwLock<Configuration>,
     statistics: Mutex<Statistics>,
     selection_callback: Mutex<Option<SelectionCallback>>,
@@ -128,6 +128,8 @@ struct Shared {
     port: u16,
     token: String,
     started: Instant,
+    http_client: reqwest::Client,
+    loopback_client: reqwest::Client,
     #[cfg(test)]
     timing_unit: Mutex<Duration>,
     #[cfg(test)]
@@ -161,14 +163,24 @@ impl ProxyHandle {
         let listener = TcpListener::bind(SocketAddr::new(address, port)).map_err(|_| {
             CodexxError::Config("本地路由无法启动，监听地址无效或端口已被占用".into())
         })?;
-        listener
-            .set_nonblocking(true)
-            .map_err(|_| CodexxError::Config("无法初始化本地路由".into()))?;
         let port = listener
             .local_addr()
             .map_err(|_| CodexxError::Config("无法读取本地路由端口".into()))?
             .port();
         reject_self_routes(&routes, address, port)?;
+        let http_client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(CONNECT_TIMEOUT)
+            .user_agent("Codex-X/auto-failover")
+            .build()
+            .map_err(|_| CodexxError::Config("无法初始化本地路由网络客户端".into()))?;
+        let loopback_client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(CONNECT_TIMEOUT)
+            .user_agent("Codex-X/auto-failover")
+            .no_proxy()
+            .build()
+            .map_err(|_| CodexxError::Config("无法初始化本地路由网络客户端".into()))?;
         let statistics = Statistics {
             health: routes
                 .iter()
@@ -177,7 +189,7 @@ impl ProxyHandle {
             ..Statistics::default()
         };
         let shared = Arc::new(Shared {
-            listener: Mutex::new(Some(listener)),
+            acceptor: Mutex::new(None),
             configuration: RwLock::new(Configuration {
                 routes,
                 options,
@@ -190,21 +202,40 @@ impl ProxyHandle {
             port,
             token,
             started: Instant::now(),
+            http_client,
+            loopback_client,
             #[cfg(test)]
             timing_unit: Mutex::new(Duration::from_secs(1)),
             #[cfg(test)]
             timeout_override: Mutex::new(None),
         });
+        let (sender, receiver) = std::sync::mpsc::channel::<TcpStream>();
+        let receiver = Arc::new(Mutex::new(receiver));
         let handle = Self { shared };
         for index in 0..WORKER_COUNT {
             let shared = Arc::clone(&handle.shared);
+            let receiver = Arc::clone(&receiver);
             if thread::Builder::new()
                 .name(format!("codex-x-routing-{index}"))
-                .spawn(move || worker(shared))
+                .spawn(move || worker(shared, receiver))
                 .is_err()
             {
+                drop(sender);
                 handle.shutdown();
                 return Err(CodexxError::Config("本地路由无法创建请求线程".into()));
+            }
+        }
+        let acceptor_shared = Arc::clone(&handle.shared);
+        match thread::Builder::new()
+            .name("codex-x-routing-accept".into())
+            .spawn(move || accept_loop(listener, sender, acceptor_shared))
+        {
+            Ok(join) => {
+                *lock(&handle.shared.acceptor) = Some(join);
+            }
+            Err(_) => {
+                handle.shutdown();
+                return Err(CodexxError::Config("本地路由无法创建监听线程".into()));
             }
         }
         Ok(handle)
@@ -335,8 +366,16 @@ impl ProxyHandle {
     }
 
     pub(crate) fn shutdown(&self) {
-        self.shared.stopped.store(true, Ordering::Release);
-        drop(lock(&self.shared.listener).take());
+        if !self.shared.stopped.swap(true, Ordering::AcqRel) {
+            let wake_addr = SocketAddr::new(
+                super::config::client_ip(self.shared.address),
+                self.shared.port,
+            );
+            let _ = TcpStream::connect_timeout(&wake_addr, Duration::from_millis(200));
+        }
+        if let Some(join) = lock(&self.shared.acceptor).take() {
+            let _ = join.join();
+        }
     }
 
     #[cfg(test)]
@@ -458,26 +497,51 @@ impl Drop for InFlight {
     }
 }
 
-fn worker(shared: Arc<Shared>) {
-    while !shared.stopped.load(Ordering::Acquire) {
-        let connection = {
-            let listener = lock(&shared.listener);
-            let Some(listener) = listener.as_ref() else {
-                return;
-            };
-            match listener.accept() {
-                Ok((stream, _)) => {
-                    lock(&shared.statistics).in_flight += 1;
-                    Some(stream)
+fn accept_loop(
+    listener: TcpListener,
+    sender: std::sync::mpsc::Sender<TcpStream>,
+    shared: Arc<Shared>,
+) {
+    loop {
+        if shared.stopped.load(Ordering::Acquire) {
+            return;
+        }
+        match listener.accept() {
+            Ok((stream, _)) => {
+                if shared.stopped.load(Ordering::Acquire) {
+                    return;
                 }
-                Err(_) => None,
+                lock(&shared.statistics).in_flight += 1;
+                if sender.send(stream).is_err() {
+                    let mut stats = lock(&shared.statistics);
+                    stats.in_flight = stats.in_flight.saturating_sub(1);
+                    return;
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => {
+                if shared.stopped.load(Ordering::Acquire) {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
+}
+
+fn worker(shared: Arc<Shared>, receiver: Arc<Mutex<std::sync::mpsc::Receiver<TcpStream>>>) {
+    loop {
+        let stream = {
+            let rx = lock(&receiver);
+            match rx.recv() {
+                Ok(stream) => stream,
+                Err(_) => return,
             }
         };
-        let Some(stream) = connection else {
-            thread::sleep(Duration::from_millis(20));
-            continue;
-        };
         let _in_flight = InFlight(Arc::clone(&shared));
+        if shared.stopped.load(Ordering::Acquire) {
+            continue;
+        }
         if stream.set_nonblocking(false).is_err()
             || stream.set_read_timeout(Some(CLIENT_IDLE_TIMEOUT)).is_err()
             || stream.set_write_timeout(Some(WRITE_TIMEOUT)).is_err()
@@ -1029,11 +1093,6 @@ fn decode_content_encoding(
     Ok(bytes)
 }
 
-#[cfg(test)]
-fn upstream_url(route: &ProxyRoute, data: &RequestData) -> Option<String> {
-    upstream_url_with_model(route, data, data.model.as_deref())
-}
-
 fn upstream_url_with_model(
     route: &ProxyRoute,
     data: &RequestData,
@@ -1240,6 +1299,7 @@ impl Read for UpstreamResponse {
 }
 
 fn request_upstream(
+    shared: &Shared,
     route: &ProxyRoute,
     data: &RequestData,
     timing: RequestTimeouts,
@@ -1252,11 +1312,7 @@ fn request_upstream(
         effective.base_url = auth.base_url.clone();
     }
     let url = upstream_url_with_model(&effective, data, Some(model)).ok_or(())?;
-    let mut builder = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(CONNECT_TIMEOUT)
-        .user_agent("Codex-X/auto-failover");
-    if reqwest::Url::parse(&url)
+    let is_loopback = reqwest::Url::parse(&url)
         .ok()
         .and_then(|url| url.host_str().map(str::to_owned))
         .is_some_and(|host| {
@@ -1265,11 +1321,12 @@ fn request_upstream(
                     .trim_matches(['[', ']'])
                     .parse::<IpAddr>()
                     .is_ok_and(|ip| ip.is_loopback())
-        })
-    {
-        builder = builder.no_proxy();
-    }
-    let client = builder.build().map_err(|_| ())?;
+        });
+    let client = if is_loopback {
+        &shared.loopback_client
+    } else {
+        &shared.http_client
+    };
     let mut headers = reqwest::header::HeaderMap::new();
     for (name, value) in data.client_headers.iter().chain(route.headers.iter()) {
         if !forbidden_upstream_header(name)
@@ -1628,6 +1685,7 @@ fn set_attempt_failure(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn set_success(
     shared: &Shared,
     config: &Configuration,
@@ -1769,6 +1827,11 @@ fn handle_request(mut request: Request, shared: &Arc<Shared>) {
     {
         let mut models: Vec<_> = config.routes[0].models.iter().cloned().collect();
         models.sort();
+        {
+            let mut stats = lock(&shared.statistics);
+            stats.success_count = stats.success_count.saturating_add(1);
+            stats.last_provider_id = Some(config.routes[0].id.clone());
+        }
         respond_buffered(request,BufferedResponse {status:200,headers:vec![("content-type".into(),"application/json".into())],bytes:serde_json::to_vec(&json!({"object":"list","data":models.into_iter().map(|id|json!({"id":id,"object":"model","owned_by":"supplier"})).collect::<Vec<_>>()})).unwrap_or_default()});
         return;
     }
@@ -1791,6 +1854,7 @@ fn handle_request(mut request: Request, shared: &Arc<Shared>) {
     let mut attempted = 0;
     let mut last_response = None;
     let mut last_bridge_error = None;
+    let mut last_conversion_error = None;
     for (index, route) in config.routes.iter().enumerate() {
         if shared.stopped.load(Ordering::Acquire) {
             fail_request(shared);
@@ -1831,9 +1895,22 @@ fn handle_request(mut request: Request, shared: &Arc<Shared>) {
         } {
             Ok(prepared) => prepared,
             Err(message) => {
-                fail_request(shared);
-                respond_error(request, 400, &message);
-                return;
+                last_conversion_error = Some(message);
+                if automatic && !data.primary_only && index + 1 < config.routes.len() {
+                    continue;
+                }
+                if attempted == 0 && last_response.is_none() && last_bridge_error.is_none() {
+                    fail_request(shared);
+                    respond_error(
+                        request,
+                        400,
+                        last_conversion_error
+                            .as_deref()
+                            .unwrap_or("请求协议转换失败"),
+                    );
+                    return;
+                }
+                continue;
             }
         };
         let attempted_model = data.model.as_ref().map(|_| prepared.model.clone());
@@ -1842,6 +1919,7 @@ fn handle_request(mut request: Request, shared: &Arc<Shared>) {
         };
         attempted += 1;
         let response = match request_upstream(
+            shared,
             route,
             &data,
             timing,
@@ -2119,6 +2197,8 @@ fn handle_request(mut request: Request, shared: &Arc<Shared>) {
         respond_error(request, 502, &format!("上游响应读取或转换失败：{error}"));
     } else if attempted > 0 {
         respond_error(request, 502, "暂时无法连接可用供应商，请稍后重试");
+    } else if let Some(message) = last_conversion_error {
+        respond_error(request, 400, &message);
     } else {
         respond_error(request, 503, "队列为空或供应商正在熔断恢复，请稍后重试");
     }
@@ -2426,11 +2506,11 @@ mod tests {
             }
             assert!(!seen.headers.values().any(|v| v.contains(TOKEN)));
             let models = client()
-                .get(&format!("http://127.0.0.1:{}/v1/models", proxy.port()))
-                .set("Authorization", &format!("Bearer {TOKEN}"))
-                .call()
+                .get(format!("http://127.0.0.1:{}/v1/models", proxy.port()))
+                .header("Authorization", format!("Bearer {TOKEN}"))
+                .send()
                 .unwrap()
-                .into_string()
+                .text()
                 .unwrap();
             let models: Value = serde_json::from_str(&models).unwrap();
             assert_eq!(models["object"], "list");
@@ -2446,26 +2526,30 @@ mod tests {
         let mut supplier = route("converted", &upstream, "fixture-secret");
         supplier.protocol = UpstreamApi::Gemini;
         let proxy = start(vec![supplier]);
-        let error = client()
-            .post(&format!("http://127.0.0.1:{}/v1/responses", proxy.port()))
-            .set("Authorization", &format!("Bearer {TOKEN}"))
-            .set("Content-Type", "application/json")
-            .send_string(
-                &json!({"model":MODEL,"input":"x","previous_response_id":"opaque-server-state"})
-                    .to_string(),
-            )
-            .unwrap_err();
-        assert!(matches!(error, ureq::Error::Status(400, _)));
-        let error = client()
-            .post(&format!(
-                "http://127.0.0.1:{}/v1/responses/compact",
-                proxy.port()
-            ))
-            .set("Authorization", &format!("Bearer {TOKEN}"))
-            .set("Content-Type", "application/json")
-            .send_string(&json!({"model":MODEL,"input":"x"}).to_string())
-            .unwrap_err();
-        assert!(matches!(error, ureq::Error::Status(400, _)));
+        let response = any_status(
+            client()
+                .post(format!("http://127.0.0.1:{}/v1/responses", proxy.port()))
+                .header("Authorization", format!("Bearer {TOKEN}"))
+                .header("Content-Type", "application/json")
+                .body(
+                    json!({"model":MODEL,"input":"x","previous_response_id":"opaque-server-state"})
+                        .to_string(),
+                )
+                .send(),
+        );
+        assert_eq!(response.status(), 400);
+        let response = any_status(
+            client()
+                .post(format!(
+                    "http://127.0.0.1:{}/v1/responses/compact",
+                    proxy.port()
+                ))
+                .header("Authorization", format!("Bearer {TOKEN}"))
+                .header("Content-Type", "application/json")
+                .body(json!({"model":MODEL,"input":"x"}).to_string())
+                .send(),
+        );
+        assert_eq!(response.status(), 400);
         assert!(upstream.observed().is_empty());
         proxy.shutdown();
     }
@@ -2548,27 +2632,51 @@ mod tests {
         proxy.shutdown();
     }
 
-    fn client() -> ureq::Agent {
-        ureq::AgentBuilder::new()
-            .try_proxy_from_env(false)
-            .timeout(Duration::from_secs(5))
-            .redirects(0)
-            .build()
+    struct TestResponse(reqwest::blocking::Response);
+
+    impl TestResponse {
+        fn status(&self) -> u16 {
+            self.0.status().as_u16()
+        }
+
+        fn header(&self, name: &str) -> Option<&str> {
+            self.0.headers().get(name).and_then(|v| v.to_str().ok())
+        }
+
+        fn into_string(self) -> std::result::Result<String, reqwest::Error> {
+            self.0.text()
+        }
+
+        fn into_reader(self) -> reqwest::blocking::Response {
+            self.0
+        }
     }
 
-    fn request(proxy: &ProxyHandle, body: &[u8]) -> ureq::Response {
+    fn client() -> reqwest::blocking::Client {
+        reqwest::blocking::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(5))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap()
+    }
+
+    fn request(proxy: &ProxyHandle, body: &[u8]) -> TestResponse {
         any_status(
             client()
-                .post(&format!("http://127.0.0.1:{}/v1/responses", proxy.port()))
-                .set("Authorization", &format!("Bearer {TOKEN}"))
-                .set("Content-Type", "application/json")
-                .send_bytes(body),
+                .post(format!("http://127.0.0.1:{}/v1/responses", proxy.port()))
+                .header("Authorization", format!("Bearer {TOKEN}"))
+                .header("Content-Type", "application/json")
+                .body(body.to_vec())
+                .send(),
         )
     }
 
-    fn any_status(result: std::result::Result<ureq::Response, ureq::Error>) -> ureq::Response {
+    fn any_status(
+        result: std::result::Result<reqwest::blocking::Response, reqwest::Error>,
+    ) -> TestResponse {
         match result {
-            Ok(response) | Err(ureq::Error::Status(_, response)) => response,
+            Ok(response) => TestResponse(response),
             Err(error) => panic!("local request failed: {error}"),
         }
     }
@@ -2614,19 +2722,20 @@ mod tests {
         let body = payload();
         let response = any_status(
             client()
-                .post(&format!(
+                .post(format!(
                     "http://127.0.0.1:{}/v1/responses?api-version=fixture",
                     proxy.port()
                 ))
-                .set("Authorization", &format!("Bearer {TOKEN}"))
-                .set("Content-Type", "application/json")
-                .set("Cookie", "private-client-cookie")
-                .set("X-API-Key", "private-client-api-key")
-                .set("ChatGPT-Account-Id", "private-client-account")
-                .set("User-Agent", "codex_cli_fixture/1.0")
-                .set("OpenAI-Beta", "responses=fixture")
-                .set("X-Codex-X-Route-Generation", "incoming-local-generation")
-                .send_bytes(&body),
+                .header("Authorization", format!("Bearer {TOKEN}"))
+                .header("Content-Type", "application/json")
+                .header("Cookie", "private-client-cookie")
+                .header("X-API-Key", "private-client-api-key")
+                .header("ChatGPT-Account-Id", "private-client-account")
+                .header("User-Agent", "codex_cli_fixture/1.0")
+                .header("OpenAI-Beta", "responses=fixture")
+                .header("X-Codex-X-Route-Generation", "incoming-local-generation")
+                .body(body.clone())
+                .send(),
         );
         assert_eq!(response.status(), 200);
         assert!(response.header("set-cookie").is_none());
@@ -2829,9 +2938,9 @@ mod tests {
         assert_eq!(upstream.observed()[0].target, "/v1/responses/compact");
         let response = any_status(
             client()
-                .get(&format!("http://127.0.0.1:{}/v1/models", proxy.port()))
-                .set("Authorization", &format!("Bearer {TOKEN}"))
-                .call(),
+                .get(format!("http://127.0.0.1:{}/v1/models", proxy.port()))
+                .header("Authorization", format!("Bearer {TOKEN}"))
+                .send(),
         );
         assert_eq!(response.status(), 200);
         assert_eq!(upstream.observed()[1].target, "/v1/models");
@@ -3155,11 +3264,12 @@ mod tests {
         let proxy = start(vec![provider, route("backup", &backup, "two")]);
         let response = any_status(
             client()
-                .post(&format!("http://127.0.0.1:{}/v1/responses", proxy.port()))
-                .set("Authorization", &format!("Bearer {TOKEN}"))
-                .set("X-Codex-Turn-State", "opaque-primary-state")
-                .set("originator", "original-codex")
-                .send_bytes(&payload()),
+                .post(format!("http://127.0.0.1:{}/v1/responses", proxy.port()))
+                .header("Authorization", format!("Bearer {TOKEN}"))
+                .header("X-Codex-Turn-State", "opaque-primary-state")
+                .header("originator", "original-codex")
+                .body(payload())
+                .send(),
         );
         assert_eq!(response.status(), 503);
         let observed = &primary.observed()[0];
@@ -3585,9 +3695,10 @@ mod tests {
         };
         let response = any_status(
             client()
-                .post(&format!("http://[::1]:{}/v1/responses", ipv6.port()))
-                .set("Authorization", &format!("Bearer {TOKEN}"))
-                .send_bytes(&payload()),
+                .post(format!("http://[::1]:{}/v1/responses", ipv6.port()))
+                .header("Authorization", format!("Bearer {TOKEN}"))
+                .body(payload())
+                .send(),
         );
         assert_eq!(response.status(), 200);
     }
@@ -3663,10 +3774,11 @@ mod tests {
         assert_eq!(request(&proxy, &payload()).status(), 401);
         let response = any_status(
             client()
-                .post(&format!("http://127.0.0.1:{}/v1/responses", proxy.port()))
-                .set("x-codex-x-route-token", TOKEN)
-                .set("Authorization", "Bearer fake-stale-official-token")
-                .send_bytes(&payload()),
+                .post(format!("http://127.0.0.1:{}/v1/responses", proxy.port()))
+                .header("x-codex-x-route-token", TOKEN)
+                .header("Authorization", "Bearer fake-stale-official-token")
+                .body(payload())
+                .send(),
         );
         assert_eq!(response.status(), 401);
         assert!(backup.observed().is_empty());
@@ -3693,11 +3805,12 @@ mod tests {
             proxy.reset_breakers(None);
             let response = any_status(
                 client()
-                    .post(&format!("http://127.0.0.1:{}/v1/responses", proxy.port()))
-                    .set("Authorization", &format!("Bearer {TOKEN}"))
-                    .set("Content-Type", "application/json")
-                    .set("Content-Encoding", encoding)
-                    .send_bytes(&encoded),
+                    .post(format!("http://127.0.0.1:{}/v1/responses", proxy.port()))
+                    .header("Authorization", format!("Bearer {TOKEN}"))
+                    .header("Content-Type", "application/json")
+                    .header("Content-Encoding", encoding)
+                    .body(encoded)
+                    .send(),
             );
             assert_eq!(response.status(), 200);
             assert_eq!(primary.observed().last().unwrap().body, body);
@@ -3720,10 +3833,11 @@ mod tests {
         );
         let malformed = any_status(
             client()
-                .post(&format!("http://127.0.0.1:{}/v1/responses", proxy.port()))
-                .set("Authorization", &format!("Bearer {TOKEN}"))
-                .set("Content-Encoding", "gzip")
-                .send_bytes(b"invalid gzip"),
+                .post(format!("http://127.0.0.1:{}/v1/responses", proxy.port()))
+                .header("Authorization", format!("Bearer {TOKEN}"))
+                .header("Content-Encoding", "gzip")
+                .body(b"invalid gzip".to_vec())
+                .send(),
         );
         assert_eq!(malformed.status(), 400);
         assert_eq!(backup.observed().len(), 3);
@@ -3753,5 +3867,25 @@ mod tests {
             request(&proxy, &stream_payload()).into_string().unwrap(),
             "data: first\ndata: last\n"
         );
+    }
+
+    #[test]
+    fn failover_skips_protocol_incompatible_route_and_reaches_compatible_backup() {
+        let primary = Upstream::json(503, r#"{"error":{"message":"primary down"}}"#);
+        let incompatible = Upstream::json(200, r#"{"should":"never be called"}"#);
+        let backup = Upstream::json(200, r#"{"id":"resp_ok","status":"completed"}"#);
+        let mut middle = route("anthropic-mid", &incompatible, "k-mid");
+        middle.protocol = UpstreamApi::AnthropicMessages;
+        let proxy = start(vec![
+            route("primary", &primary, "k1"),
+            middle,
+            route("backup", &backup, "k2"),
+        ]);
+        let body = br#"{"model":"gpt-5.4","input":"hello","text":{"verbosity":"medium"}}"#;
+        let response = request(&proxy, body);
+        assert_eq!(response.status(), 200);
+        assert!(response.into_string().unwrap().contains("resp_ok"));
+        assert!(incompatible.observed().is_empty());
+        assert_eq!(backup.observed().len(), 1);
     }
 }

@@ -24,19 +24,15 @@ use toml_edit::{value, DocumentMut, Item};
 const SCRIPT: &str = include_str!("codex_locale_runtime.js");
 const PREF_LIMIT: usize = 1024 * 1024;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum Locale {
+    #[default]
     #[serde(rename = "auto")]
     Auto,
     #[serde(rename = "zh-CN")]
     Chinese,
     #[serde(rename = "en-US")]
     English,
-}
-impl Default for Locale {
-    fn default() -> Self {
-        Self::Auto
-    }
 }
 impl Locale {
     fn tag(self) -> Option<&'static str> {
@@ -533,9 +529,9 @@ fn edit_stopped_locale(
     mode: &EditMode,
     ensure_stopped: impl FnOnce() -> std::result::Result<(), String>,
 ) -> Result<()> {
-    let _guard = acquire_live_config_lock(&home)?;
+    let _guard = acquire_live_config_lock(home)?;
     ensure_stopped().map_err(CodexxError::Config)?;
-    let (before, mut doc) = document(&home)?;
+    let (before, mut doc) = document(home)?;
     let current = locale_value(&doc)?;
     if matches!(mode, EditMode::Enable | EditMode::Disable)
         && prefs.pending.is_some()
@@ -608,7 +604,7 @@ fn edit_stopped_locale(
     // Capture the recovery intent before changing the official setting.
     if matches!(mode, EditMode::Restore) {
         atomic_write_if_unchanged(
-            &crate::config_path(&home),
+            &crate::config_path(home),
             before.as_deref(),
             replacement.as_bytes(),
         )?;
@@ -616,7 +612,7 @@ fn edit_stopped_locale(
     } else {
         commit_language_intent(home, expected_preferences, prefs, || {
             atomic_write_if_unchanged(
-                &crate::config_path(&home),
+                &crate::config_path(home),
                 before.as_deref(),
                 replacement.as_bytes(),
             )

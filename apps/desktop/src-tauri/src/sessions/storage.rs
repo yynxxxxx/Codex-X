@@ -470,9 +470,38 @@ fn rollout_file_is_open(path: &Path) -> bool {
         .is_ok_and(|status| status.success())
 }
 
+#[cfg(all(target_os = "macos", not(test)))]
+fn open_rollout_paths(changes: &[SessionFileChange]) -> HashSet<PathBuf> {
+    let mut open = HashSet::new();
+    for chunk in changes.chunks(64) {
+        let mut command = std::process::Command::new("/usr/sbin/lsof");
+        command
+            .args(["-t", "--"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        for change in chunk {
+            command.arg(&change.path);
+        }
+        // Only probe individual paths in chunks where at least one file is open.
+        if command.status().is_ok_and(|status| status.success()) {
+            for change in chunk {
+                if rollout_file_is_open(&change.path) {
+                    open.insert(change.path.clone());
+                }
+            }
+        }
+    }
+    open
+}
+
 #[cfg(any(not(target_os = "macos"), test))]
 fn rollout_file_is_open(_path: &Path) -> bool {
     false
+}
+
+#[cfg(any(not(target_os = "macos"), test))]
+fn open_rollout_paths(_changes: &[SessionFileChange]) -> HashSet<PathBuf> {
+    HashSet::new()
 }
 
 fn ensure_rollout_snapshot_unchanged(path: &Path, expected: &[u8; 32]) -> Result<()> {
@@ -579,10 +608,11 @@ where
 {
     let mut applied = Vec::new();
     let mut skipped = Vec::new();
+    let open_paths = open_rollout_paths(changes);
     for (index, change) in changes.iter().enumerate() {
         let attempt = (|| {
             hook(index)?;
-            if rollout_file_is_open(&change.path) {
+            if open_paths.contains(&change.path) {
                 return Ok(false);
             }
             match hash_rollout_file(&change.path) {
@@ -1466,9 +1496,9 @@ pub(crate) struct UsageThreadIdentity {
     pub(crate) rollout_path: Option<PathBuf>,
 }
 
-fn usage_identities_on_connection(
-    conn: &Connection,
-) -> Result<HashMap<String, (bool, bool, HashSet<String>, Option<String>)>> {
+type UsageIdentityTuple = (bool, bool, HashSet<String>, Option<String>);
+
+fn usage_identities_on_connection(conn: &Connection) -> Result<HashMap<String, UsageIdentityTuple>> {
     if !sqlite_has_table(conn, "threads")? {
         return Ok(HashMap::new());
     }

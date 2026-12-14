@@ -236,11 +236,11 @@ pub(crate) fn quit_spawned(app: &DesktopApp, pid: u32) -> Result<(), String> {
 pub(crate) fn launch(app: &DesktopApp, home: &Path, port: Option<u16>) -> Result<u32, String> {
     #[cfg(target_os = "macos")]
     {
-        return crate::platform::locale_launch_desktop(&app.path, &app.executable, home, port);
+        crate::platform::locale_launch_desktop(&app.path, &app.executable, home, port)
     }
     #[cfg(target_os = "windows")]
     {
-        return crate::platform::desktop_windows::launch(&windows_app(app), Some(home), port);
+        crate::platform::desktop_windows::launch(&windows_app(app), Some(home), port)
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {

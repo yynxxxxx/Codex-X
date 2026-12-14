@@ -64,6 +64,33 @@ pub(crate) struct ActionResult {
     pub(crate) state: CodexState,
 }
 
+fn redact_sensitive_json(value: &mut Value) {
+    match value {
+        Value::Object(obj) => {
+            for (key, val) in obj.iter_mut() {
+                let lower = key.to_ascii_lowercase();
+                let is_secret_key = lower.contains("key")
+                    || lower.contains("token")
+                    || lower.contains("secret")
+                    || lower.contains("password")
+                    || lower.contains("cookie")
+                    || lower.contains("authorization");
+                if is_secret_key && val.as_str().is_some_and(|s| !s.trim().is_empty()) {
+                    *val = Value::String("••••••••".to_string());
+                } else {
+                    redact_sensitive_json(val);
+                }
+            }
+        }
+        Value::Array(items) => {
+            for item in items.iter_mut() {
+                redact_sensitive_json(item);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn redacted_auth_preview(path: &Path) -> Result<Option<Value>> {
     if !path.exists() {
         return Ok(None);
@@ -76,19 +103,7 @@ fn redacted_auth_preview(path: &Path) -> Result<Option<Value>> {
         Ok(value) => value,
         Err(_) => return Ok(None),
     };
-    if let Some(obj) = value.as_object_mut() {
-        for (key, val) in obj.iter_mut() {
-            let lower = key.to_ascii_lowercase();
-            if (lower.contains("key")
-                || lower.contains("token")
-                || lower.contains("secret")
-                || lower.contains("password"))
-                && val.as_str().is_some_and(|s| !s.trim().is_empty())
-            {
-                *val = Value::String("••••••••".to_string());
-            }
-        }
-    }
+    redact_sensitive_json(&mut value);
     Ok(Some(value))
 }
 
@@ -269,4 +284,36 @@ pub(crate) fn build_state_after_migration(codex_dir: PathBuf) -> Result<CodexSta
         // restore actions resolve history only when the user requests it.
         last_backup: None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn redact_sensitive_json_masks_nested_oauth_tokens_and_preserves_metadata() {
+        let mut value = json!({
+            "auth_mode": "chatgpt",
+            "OPENAI_API_KEY": "sk-top-secret",
+            "tokens": {
+                "access_token": "eyJhbGciOiJSUzI1NiJ9.secret",
+                "refresh_token": "rt_secret_value",
+                "id_token": "id_secret_jwt",
+                "account_id": "acct_public_123"
+            },
+            "nested_list": [
+                {"client_secret": "nested-secret", "label": "keep"}
+            ]
+        });
+        redact_sensitive_json(&mut value);
+        assert_eq!(value["auth_mode"], "chatgpt");
+        assert_eq!(value["OPENAI_API_KEY"], "••••••••");
+        assert_eq!(value["tokens"]["access_token"], "••••••••");
+        assert_eq!(value["tokens"]["refresh_token"], "••••••••");
+        assert_eq!(value["tokens"]["id_token"], "••••••••");
+        assert_eq!(value["tokens"]["account_id"], "acct_public_123");
+        assert_eq!(value["nested_list"][0]["client_secret"], "••••••••");
+        assert_eq!(value["nested_list"][0]["label"], "keep");
+    }
 }

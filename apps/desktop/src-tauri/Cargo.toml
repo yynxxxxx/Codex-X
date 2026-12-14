@@ -27,7 +27,6 @@ dirs = "5.0"
 thiserror = "2.0"
 rusqlite = { version = "0.31", features = ["backup", "bundled"] }
 semver = "1.0"
-ureq = { version = "2.12", features = ["tls"] }
 reqwest = { version = "0.13", default-features = false, features = [
     "blocking",
     "rustls-no-provider",
@@ -53,3 +52,7 @@ tauri = { version = "2.8.2", features = ["test"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+
+[profile.release]
+lto = "thin"
+strip = "symbols"

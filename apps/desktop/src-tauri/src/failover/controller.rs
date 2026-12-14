@@ -895,6 +895,24 @@ fn save_journal(record: &mut Record, journal: ProxyJournal) {
     }) {
         *existing = journal;
     } else {
+        // Keep at most the most recent prior journal for the same provider_key
+        // during crash recovery, pruning superseded historical entries so
+        // provider_failover.record_json cannot grow unboundedly or hoard stale keys.
+        const MAX_PRIOR_JOURNALS_PER_KEY: usize = 1;
+        let key = journal.provider_key.clone();
+        let mut prior_indices = record
+            .journals
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, entry)| (entry.provider_key == key).then_some(idx))
+            .collect::<Vec<_>>();
+        while prior_indices.len() > MAX_PRIOR_JOURNALS_PER_KEY {
+            let oldest = prior_indices.remove(0);
+            record.journals.remove(oldest);
+            for remaining in &mut prior_indices {
+                *remaining -= 1;
+            }
+        }
         record.journals.push(journal);
     }
 }
@@ -1806,6 +1824,7 @@ fn shutdown_allowed_locked(runtimes: &HashMap<PathBuf, Running>) -> Result<()> {
 }
 
 /// Read-only check for exit/update callers before they modify the application.
+#[cfg(any(test, target_os = "windows"))]
 pub(crate) fn ensure_shutdown_allowed() -> Result<()> {
     let runtimes = lock_manager()?;
     shutdown_allowed_locked(&runtimes)

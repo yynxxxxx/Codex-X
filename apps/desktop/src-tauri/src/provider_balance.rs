@@ -598,9 +598,7 @@ impl Decimal {
         if exponent.unsigned_abs() > 36 {
             return Err("invalid_response");
         }
-        let (integer, fraction) = mantissa
-            .split_once('.')
-            .map_or((mantissa, ""), |parts| parts);
+        let (integer, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
         if integer.is_empty()
             || !integer.bytes().all(|b| b.is_ascii_digit())
             || !fraction.bytes().all(|b| b.is_ascii_digit())
