@@ -19,7 +19,7 @@ export type ProviderPreset = ProviderPresetChoice & {
 
 const model = (id: string, displayName: string, contextWindow: number | null): ProviderModelMapping => ({ model: id, displayName, contextWindow });
 const deepseekModels = [model("deepseek-v4-flash", "DeepSeek V4 Flash", 1048576), model("deepseek-v4-pro", "DeepSeek V4 Pro", 1048576)];
-const minimaxModels = [model("MiniMax-M3", "MiniMax M3", 1000000), model("MiniMax-M2.7", "MiniMax M2.7", 204800)];
+const minimaxModels = [model("MiniMax-M4", "MiniMax M4", 1000000), model("MiniMax-M3", "MiniMax M3", 1000000), model("MiniMax-M2.7", "MiniMax M2.7", 204800)];
 const mimoModels = [model("mimo-v2.5-pro", "MiMo V2.5 Pro", 1048576), model("mimo-v2.5", "MiMo V2.5", 1048576)];
 
 // Reviewed against vendor documentation on 2026-09-09. Only native Responses
@@ -34,7 +34,7 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
     sources: ["https://api-docs.deepseek.com/quick_start/agent_integrations/codex"],
   },
   {
-    id: "minimax", name: "MiniMax", brand: "minimax", subtitle: "M3 / M2.7 · 国内与国际", subtitleEn: "M3 / M2.7 · China & global",
+    id: "minimax", name: "MiniMax", brand: "minimax", subtitle: "M4 / M3 / M2.7 · 国内与国际", subtitleEn: "M4 / M3 / M2.7 · China & global",
     variants: [
       { id: "cn", label: "国内", labelEn: "China", providerName: "MiniMax 国内", baseUrl: "https://api.minimax.cn/v1", models: minimaxModels,
         note: "使用 MiniMax 国内平台的 API Key；请确认账号已开通所选模型。", noteEn: "Use a MiniMax China API key with access to the selected model." },

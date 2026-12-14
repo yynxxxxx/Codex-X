@@ -18,6 +18,16 @@ test("region and plan changes create independent credentials and endpoint settin
   assert.notEqual(plan.id, metered.id);
 });
 
+test("both MiniMax regions offer M4 and keep previous model mappings", () => {
+  for (const region of ["cn", "global"]) {
+    const preset = createPresetProvider("minimax", region);
+    assert.equal(preset.model, "MiniMax-M4");
+    assert.deepEqual(preset.modelMappings.map(({ model, contextWindow }) => [model, contextWindow]), [
+      ["MiniMax-M4", 1000000], ["MiniMax-M3", 1000000], ["MiniMax-M2.7", 204800],
+    ]);
+  }
+});
+
 test("editing an instantiated model mapping cannot change future presets", () => {
   const edited = createPresetProvider("deepseek", "default");
   edited.modelMappings[0].model = "user-custom-model";
