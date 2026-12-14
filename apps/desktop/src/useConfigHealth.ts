@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { hasOpenModal, subscribeOpenModals } from "./components/ui/ModalShell";
 import { configHealthIssueKey, createConfigHealthMonitor, createConfigHealthNoticeRegistry } from "./configHealthMonitor";
 import type { ConfigHealthRepairResult, ConfigHealthReport } from "./configHealthTypes";
 
@@ -52,11 +53,18 @@ export function useConfigHealth(options: {
   }, [options.reviewing, report]);
 
   useEffect(() => {
-    const update = () => setModalOpen(Boolean(document.querySelector('[aria-modal="true"]')));
+    const update = () => {
+      const next = hasOpenModal() || Boolean(document.body.querySelector(':scope > [aria-modal="true"], :scope > [data-modal-backdrop]'));
+      setModalOpen((previous) => (previous === next ? previous : next));
+    };
+    const unsubscribe = subscribeOpenModals(update);
     const observer = new MutationObserver(update);
-    observer.observe(document.body, { childList: true, subtree: true });
+    observer.observe(document.body, { childList: true });
     update();
-    return () => observer.disconnect();
+    return () => {
+      unsubscribe();
+      observer.disconnect();
+    };
   }, []);
 
   useEffect(() => {

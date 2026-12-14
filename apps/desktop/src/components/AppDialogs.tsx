@@ -65,10 +65,12 @@ export function AppToast({
         <strong>{firstLine || (isError ? (lang === "zh" ? "操作失败" : "Action failed") : "Codex-X")}</strong>
         {detail && <span>{detail}</span>}
       </div>
-      {visibleAction && <>
+      {visibleAction && (
         <button type="button" className="cx-app-toast-action" onClick={visibleAction.onClick} disabled={visibleAction.disabled}>{visibleAction.label}</button>
+      )}
+      {(visibleAction || isError) && (
         <button type="button" className="cx-app-toast-dismiss" onClick={dismiss} aria-label={lang === "zh" ? "关闭提示" : "Dismiss notification"}><X size={14} aria-hidden="true" /></button>
-      </>}
+      )}
     </div>
   );
 }

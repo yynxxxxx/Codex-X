@@ -235,6 +235,15 @@ function Field({ label, children, className }: FieldProps) {
   );
 }
 
+function FieldGroup({ label, children, className }: FieldProps) {
+  return (
+    <div className={`cx-providers-field${className ? ` ${className}` : ""}`}>
+      <span>{label}</span>
+      {children}
+    </div>
+  );
+}
+
 type ContextWindowValues = {
   contextWindow: number | null;
   compactTokenLimit: number | null;
@@ -821,7 +830,7 @@ function OfficialForm({
       </div>
       <div className="cx-providers-form-grid cx-providers-form-grid--official">
         <Field label={copy.nameLabel}><input value={officialForm.providerName} onChange={(event) => onOfficialNameChange(event.target.value)} disabled={formBusy} /></Field>
-        <Field label={copy.modelLabel}>
+        <FieldGroup label={copy.modelLabel}>
           <div className="cx-providers-model-input-row">
             <ComboBox value={officialForm.model} aria-label={copy.modelLabel}
               placeholder={lang === "zh" ? "输入或选择模型" : "Enter or choose a model"}
@@ -845,7 +854,7 @@ function OfficialForm({
           {officialModels.warning && <small className="cx-providers-context-hint" role="status">{officialModels.warning}</small>}
           {officialDraftSyncing && <small className="cx-providers-context-hint" role="status">{lang === "zh" ? "正在同步模型与 TOML…" : "Synchronizing the model and TOML…"}</small>}
           {officialDraftSyncError && <small className="cx-providers-context-error" role="alert">{officialDraftSyncError}</small>}
-        </Field>
+        </FieldGroup>
       </div>
       <div className="cx-providers-editor-field">
         <div className="cx-providers-context-heading">
@@ -862,7 +871,7 @@ function OfficialForm({
           spellCheck={false}
         />
       </div>
-      <Field label={copy.officialAuthLabel} className="cx-providers-editor-field">
+      <FieldGroup label={copy.officialAuthLabel} className="cx-providers-editor-field">
         <div className="cx-providers-context-heading">
           <button type="button" className="cx-providers-button cx-providers-button--secondary" disabled={formBusy || officialDraftSyncing} onClick={() => authFileRef.current?.click()}>
             <Download size={14} aria-hidden="true" />{lang === "zh" ? "导入 auth.json 文件" : "Import auth.json file"}
@@ -877,13 +886,14 @@ function OfficialForm({
         <textarea
           ref={officialAuthRef}
           className="cx-providers-code-editor cx-providers-auth-editor"
+          aria-label={copy.officialAuthLabel}
           value={officialForm.authJson}
           onChange={(event) => onOfficialAuthChange(event.target.value)}
           disabled={formBusy}
           wrap="soft"
           spellCheck={false}
         />
-      </Field>
+      </FieldGroup>
       <div className="cx-providers-form-actions cx-providers-form-actions--save cx-providers-official-actions">
         <button type="button" className="cx-providers-button cx-providers-button--secondary" onClick={onLoadCurrentOfficial} disabled={formBusy || officialDraftSyncing || !canLoadCurrentOfficial}>
           {loadingCurrent
@@ -965,7 +975,8 @@ function ProviderForm({
   const [headersValid, setHeadersValid] = useState(true);
   const [headersRevision, setHeadersRevision] = useState(0);
   const canFetchModels = Boolean(providerForm.baseUrl.trim());
-  const formBusy = loading || fetchingModels || contextWindowBusy || headersBusy;
+  const inputsBusy = loading || fetchingModels || contextWindowBusy;
+  const formBusy = inputsBusy || headersBusy;
   const mappingsValid = validateProviderModelMappings(providerModelMappings, providerForm.model, lang).valid;
 
   return (
@@ -985,32 +996,33 @@ function ProviderForm({
           <div><h3>{copy.apiConfigTitle}</h3><p>{copy.apiConfigDescription}</p></div>
         </div>
         <div className="cx-providers-form-grid cx-providers-form-grid--provider">
-          <Field label={copy.apiKeyLabel} className="cx-providers-field--full">
+          <FieldGroup label={copy.apiKeyLabel} className="cx-providers-field--full">
             <div className="cx-providers-secret-input">
               <input
                 type={apiKeyVisible ? "text" : "password"}
+                aria-label={copy.apiKeyLabel}
                 value={providerForm.apiKey}
                 onChange={(event) => onApiKeyChange(event.target.value)}
                 placeholder={copy.apiKeyPlaceholder}
-                disabled={formBusy}
+                disabled={inputsBusy}
               />
-              <button type="button" onClick={onToggleApiKeyVisibility} title={apiKeyVisible ? copy.hideApiKeyLabel : copy.showApiKeyLabel} aria-label={apiKeyVisible ? copy.hideApiKeyLabel : copy.showApiKeyLabel} disabled={formBusy}>
+              <button type="button" onClick={onToggleApiKeyVisibility} title={apiKeyVisible ? copy.hideApiKeyLabel : copy.showApiKeyLabel} aria-label={apiKeyVisible ? copy.hideApiKeyLabel : copy.showApiKeyLabel} disabled={inputsBusy}>
                 {apiKeyVisible ? <EyeOff size={15} aria-hidden="true" /> : <Eye size={15} aria-hidden="true" />}
               </button>
             </div>
-          </Field>
-          <Field label={copy.baseUrlLabel} className="cx-providers-field--full"><input value={providerForm.baseUrl} onChange={(event) => onBaseUrlChange(event.target.value)} disabled={formBusy} /></Field>
-          <Field label={copy.nameLabel}><input value={providerForm.providerName} onChange={(event) => onProviderNameChange(event.target.value)} disabled={formBusy} /></Field>
-          <Field label={copy.modelLabel}>
+          </FieldGroup>
+          <Field label={copy.baseUrlLabel} className="cx-providers-field--full"><input value={providerForm.baseUrl} onChange={(event) => onBaseUrlChange(event.target.value)} disabled={inputsBusy} /></Field>
+          <Field label={copy.nameLabel}><input value={providerForm.providerName} onChange={(event) => onProviderNameChange(event.target.value)} disabled={inputsBusy} /></Field>
+          <FieldGroup label={copy.modelLabel}>
             <div className="cx-providers-model-input-row">
               <ComboBox
                 value={providerForm.model}
                 options={availableModels.map(model => ({ value: model, label: model }))}
                 aria-label={copy.modelLabel}
                 placeholder={lang === "zh" ? "输入或选择模型" : "Enter or choose a model"}
-                emptyText={lang === "zh" ? (availableModels.length ? "没有匹配项，可直接输入模型 ID" : "可手动输入，或刷新获取模型列表") : "Enter a model ID or refresh the model list."}
+                emptyText={lang === "zh" ? (availableModels.length ? "没有匹配项，可直接输入模型 ID" : "可手动输入，或刷新获取模型列表") : (availableModels.length ? "No matches. You can enter a model ID." : "Enter a model ID or refresh the model list.")}
                 onValueChange={onProviderModelChange}
-                disabled={formBusy}
+                disabled={inputsBusy}
               />
               <button
                 type="button"
@@ -1026,9 +1038,9 @@ function ProviderForm({
                 {lang === "zh" ? "刷新" : "Refresh"}
               </button>
             </div>
-          </Field>
-          <Field label={lang === "zh" ? "上游接口协议" : "Upstream API protocol"} className="cx-providers-protocol-field">
-            <Select value={providerUpstreamApi(providerForm)} onValueChange={onUpstreamApiChange} disabled={formBusy}
+          </FieldGroup>
+          <FieldGroup label={lang === "zh" ? "上游接口协议" : "Upstream API protocol"} className="cx-providers-protocol-field">
+            <Select value={providerUpstreamApi(providerForm)} onValueChange={onUpstreamApiChange} disabled={inputsBusy}
               aria-label={lang === "zh" ? "上游接口协议" : "Upstream API protocol"}
               options={[
                 { value: "responses", label: "OpenAI Responses" },
@@ -1038,7 +1050,7 @@ function ProviderForm({
                 ...(!["responses", "chat_completions", "anthropic_messages", "gemini"].includes(providerUpstreamApi(providerForm))
                   ? [{ value: providerUpstreamApi(providerForm), label: lang === "zh" ? "不支持的协议，请重新选择" : "Unsupported protocol — choose again", disabled: true }] : []),
               ]} />
-          </Field>
+          </FieldGroup>
           {providerUpstreamApi(providerForm) !== "responses" && (
             <p className="cx-providers-field--full cx-providers-protocol-hint">
               {lang === "zh"
@@ -1051,7 +1063,7 @@ function ProviderForm({
             checked={providerForm.requiresOpenaiAuth}
             onCheckedChange={onRequiresAuthChange}
             label={copy.requiresAuthLabel}
-            disabled={formBusy}
+            disabled={inputsBusy}
           />
         </div>
       </section>
@@ -1060,7 +1072,7 @@ function ProviderForm({
         key={`headers:${editingProviderId ?? "new-provider"}:${selectedPresetId}:${selectedPresetVariantId}:${headersRevision}`}
         lang={lang}
         configText={providerTomlDraft}
-        disabled={loading || fetchingModels || contextWindowBusy}
+        disabled={inputsBusy}
         onConfigChange={onProviderHeadersConfigChange}
         onBusyChange={setHeadersBusy}
         onValidityChange={setHeadersValid}
@@ -1072,7 +1084,7 @@ function ProviderForm({
         rows={providerModelMappings}
         currentModel={providerForm.model}
         availableModels={availableModels}
-        disabled={formBusy}
+        disabled={inputsBusy}
         onChange={onProviderModelMappingsChange}
       />
 
@@ -1089,7 +1101,7 @@ function ProviderForm({
             <button type="button" className="cx-providers-button cx-providers-button--secondary cx-providers-button--small" onClick={() => { setHeadersRevision((value) => value + 1); onResetProviderToml(); }} disabled={formBusy}><RefreshCw size={14} aria-hidden="true" />{copy.resetTomlLabel}</button>
           </div>
         </div>
-        <textarea ref={providerTomlRef} className="cx-providers-code-editor cx-providers-toml-editor" aria-label={copy.tomlTitle} value={providerTomlDraft} onChange={(event) => { setHeadersRevision((value) => value + 1); onProviderTomlDraftChange(event.target.value); }} disabled={formBusy} spellCheck={false} />
+        <textarea ref={providerTomlRef} className="cx-providers-code-editor cx-providers-toml-editor" aria-label={copy.tomlTitle} value={providerTomlDraft} onChange={(event) => onProviderTomlDraftChange(event.target.value)} disabled={inputsBusy} spellCheck={false} />
       </section>
 
       <div className="cx-providers-form-actions cx-providers-form-actions--save">

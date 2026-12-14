@@ -14,7 +14,7 @@ import {
   Trash2,
   Zap,
 } from "lucide-react";
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Button, Checkbox, ModalShell, cx } from "../components/ui";
 import {
   mergeSessionDirectoryGroups,
@@ -181,7 +181,7 @@ function shortId(value: string) {
   return value.length > 13 ? `${value.slice(0, 8)}…${value.slice(-4)}` : value;
 }
 
-export function SessionManagementPage({
+export const SessionManagementPage = memo(function SessionManagementPage({
   active,
   lang,
   sessionStatus,
@@ -405,25 +405,27 @@ export function SessionManagementPage({
     });
   }, [pinStorageKey, directoryIdentities]);
 
-  const orderedSessionGroups = useMemo(() => mergeSessionDirectoryGroups(groupedSessions, directoryIdentities).map(({ group, folderKey, items }) => {
-    const orderedItems = [...items].sort((left, right) => {
-      const pinnedOrder = Number(pinnedSessionSet.has(right.id)) - Number(pinnedSessionSet.has(left.id));
-      if (pinnedOrder) return pinnedOrder;
-      const recencyOrder = (right.updatedAtMs || 0) - (left.updatedAtMs || 0);
-      return recencyOrder || left.id.localeCompare(right.id);
+  const orderedSessionGroups = useMemo(() => {
+    if (!sessionGroupByCwd) return [];
+    return mergeSessionDirectoryGroups(groupedSessions, directoryIdentities).map(({ group, folderKey, items }) => {
+      const orderedItems = [...items].sort((left, right) => {
+        const pinnedOrder = Number(pinnedSessionSet.has(right.id)) - Number(pinnedSessionSet.has(left.id));
+        if (pinnedOrder) return pinnedOrder;
+        const recencyOrder = (right.updatedAtMs || 0) - (left.updatedAtMs || 0);
+        return recencyOrder || left.id.localeCompare(right.id);
+      });
+      return {
+        group,
+        folderKey,
+        items: orderedItems,
+        newestAt: orderedItems.reduce((latest, item) => Math.max(latest, item.updatedAtMs || 0), 0),
+        pinned: pinnedFolderSet.has(folderKey),
+      };
+    }).sort((left, right) => {
+      const pinnedOrder = Number(right.pinned) - Number(left.pinned);
+      return pinnedOrder || right.newestAt - left.newestAt || left.group.localeCompare(right.group);
     });
-    return {
-      group,
-      folderKey,
-      items: orderedItems,
-      newestAt: orderedItems.reduce((latest, item) => Math.max(latest, item.updatedAtMs || 0), 0),
-      pinned: pinnedFolderSet.has(folderKey),
-    };
-  }).sort((left, right) => {
-    if (!sessionGroupByCwd) return 0;
-    const pinnedOrder = Number(right.pinned) - Number(left.pinned);
-    return pinnedOrder || right.newestAt - left.newestAt || left.group.localeCompare(right.group);
-  }), [groupedSessions, directoryIdentities, pinnedFolderSet, pinnedSessionSet, sessionGroupByCwd]);
+  }, [groupedSessions, directoryIdentities, pinnedFolderSet, pinnedSessionSet, sessionGroupByCwd]);
 
   const orderedAllSessions = useMemo(() => [...filteredSessions].sort((left, right) => {
     const pinnedOrder = Number(pinnedSessionSet.has(right.id)) - Number(pinnedSessionSet.has(left.id));
@@ -856,4 +858,9 @@ export function SessionManagementPage({
       </section>
     </>
   );
-}
+}, (prev, next) => (
+  !prev.active
+  && !next.active
+  && !prev.sessionDeleteConfirmOpen
+  && !next.sessionDeleteConfirmOpen
+));

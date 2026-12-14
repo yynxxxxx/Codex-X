@@ -208,6 +208,8 @@ export function PromptCategoryManager({
                           onKeyDown={(event) => {
                             if (event.key === "Enter") saveCategoryName(category.id);
                             if (event.key === "Escape") {
+                              event.preventDefault();
+                              event.stopPropagation();
                               setEditingCategoryId(null);
                               setValidationError("");
                             }
@@ -292,6 +294,8 @@ export function PromptCategoryManager({
                   onKeyDown={(event) => {
                     if (event.key === "Enter") saveNewCategory();
                     if (event.key === "Escape") {
+                      event.preventDefault();
+                      event.stopPropagation();
                       setIsAddingCategory(false);
                       setValidationError("");
                     }

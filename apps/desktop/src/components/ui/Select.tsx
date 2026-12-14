@@ -153,10 +153,28 @@ function ChoiceControl({
         || (anchor.closest(".theme-light") ? "light" : anchor.closest(".theme-dark") ? "dark" : "");
       if (previousTheme !== scopedTheme) { previousTheme = scopedTheme; setTheme(scopedTheme); }
     };
-    // Layout shifts and page transitions can move an anchor without a scroll
-    // or resize. Only an open menu watches its geometry; teardown cancels it.
-    const watch = () => { update(); if (!disposed) frame = window.requestAnimationFrame(watch); };
-    watch();
+    const scheduleUpdate = () => {
+      if (disposed || frame) return;
+      frame = window.requestAnimationFrame(() => {
+        frame = 0;
+        update();
+      });
+    };
+    update();
+    const resizeObserver = typeof ResizeObserver === "function"
+      ? new ResizeObserver(scheduleUpdate)
+      : null;
+    if (resizeObserver) {
+      if (rootRef.current) resizeObserver.observe(rootRef.current);
+      if (popupRef.current) resizeObserver.observe(popupRef.current);
+    }
+    const themeObserver = typeof MutationObserver === "function"
+      ? new MutationObserver(scheduleUpdate)
+      : null;
+    themeObserver?.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-theme", "class"],
+    });
     const onOutside = (event: PointerEvent) => {
       const node = event.target instanceof Node ? event.target : null;
       if (node && !rootRef.current?.contains(node) && !popupRef.current?.contains(node)) close();
@@ -171,11 +189,11 @@ function ChoiceControl({
       pointerInPopup.current = false;
       if (wasInside) focusAnchor();
     };
-    window.addEventListener("resize", update);
-    window.addEventListener("scroll", update, true);
+    window.addEventListener("resize", scheduleUpdate);
+    window.addEventListener("scroll", scheduleUpdate, true);
     window.addEventListener("blur", close);
-    visualViewport?.addEventListener("resize", update);
-    visualViewport?.addEventListener("scroll", update);
+    visualViewport?.addEventListener("resize", scheduleUpdate);
+    visualViewport?.addEventListener("scroll", scheduleUpdate);
     document.addEventListener("pointerdown", onOutside, true);
     document.addEventListener("pointerup", onPointerEnd);
     document.addEventListener("pointercancel", onPointerEnd);
@@ -183,13 +201,15 @@ function ChoiceControl({
     document.addEventListener("visibilitychange", onVisibility);
     return () => {
       disposed = true;
-      window.cancelAnimationFrame(frame);
+      if (frame) window.cancelAnimationFrame(frame);
+      resizeObserver?.disconnect();
+      themeObserver?.disconnect();
       pointerInPopup.current = false;
-      window.removeEventListener("resize", update);
-      window.removeEventListener("scroll", update, true);
+      window.removeEventListener("resize", scheduleUpdate);
+      window.removeEventListener("scroll", scheduleUpdate, true);
       window.removeEventListener("blur", close);
-      visualViewport?.removeEventListener("resize", update);
-      visualViewport?.removeEventListener("scroll", update);
+      visualViewport?.removeEventListener("resize", scheduleUpdate);
+      visualViewport?.removeEventListener("scroll", scheduleUpdate);
       document.removeEventListener("pointerdown", onOutside, true);
       document.removeEventListener("pointerup", onPointerEnd);
       document.removeEventListener("pointercancel", onPointerEnd);

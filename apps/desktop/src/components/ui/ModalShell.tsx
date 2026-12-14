@@ -36,6 +36,21 @@ const focusableSelector = [
 let scrollLockCount = 0;
 let previousBodyOverflow = "";
 let previousBodyPaddingRight = "";
+const openModalStack: symbol[] = [];
+const openModalListeners = new Set<() => void>();
+
+function notifyOpenModals() {
+  for (const listener of openModalListeners) listener();
+}
+
+export function hasOpenModal(): boolean {
+  return openModalStack.length > 0;
+}
+
+export function subscribeOpenModals(listener: () => void): () => void {
+  openModalListeners.add(listener);
+  return () => { openModalListeners.delete(listener); };
+}
 
 function lockBodyScroll() {
   if (scrollLockCount === 0) {
@@ -103,17 +118,27 @@ export function ModalShell({
     };
   }, [open]);
 
+  const modalTokenRef = useRef<symbol | null>(null);
+  if (modalTokenRef.current === null) modalTokenRef.current = Symbol("modal");
+  const keyboardOptionsRef = useRef({ closeOnEscape, onClose });
+  keyboardOptionsRef.current = { closeOnEscape, onClose };
+
   useEffect(() => {
     if (!open) return;
 
+    const token = modalTokenRef.current!;
+    openModalStack.push(token);
+    notifyOpenModals();
+
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (openModalStack[openModalStack.length - 1] !== token) return;
       const dialog = dialogRef.current;
       if (!dialog) return;
 
-      if (event.key === "Escape" && closeOnEscape) {
+      if (event.key === "Escape" && keyboardOptionsRef.current.closeOnEscape) {
         event.preventDefault();
         event.stopPropagation();
-        onClose();
+        keyboardOptionsRef.current.onClose();
         return;
       }
 
@@ -139,8 +164,13 @@ export function ModalShell({
     };
 
     document.addEventListener("keydown", handleKeyDown);
-    return () => document.removeEventListener("keydown", handleKeyDown);
-  }, [closeOnEscape, onClose, open]);
+    return () => {
+      document.removeEventListener("keydown", handleKeyDown);
+      const index = openModalStack.lastIndexOf(token);
+      if (index >= 0) openModalStack.splice(index, 1);
+      notifyOpenModals();
+    };
+  }, [open]);
 
   if (!open) return null;
 

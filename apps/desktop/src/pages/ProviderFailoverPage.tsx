@@ -60,9 +60,13 @@ export function ProviderFailoverPage({ lang, configDir, active = true, onChange 
     if (!active) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const valid = () => mounted.current && generation.current === version && current.current.active && current.current.configDir === configDir;
+    const scheduleNext = () => {
+      if (timer) clearTimeout(timer);
+      if (valid() && !document.hidden) timer = setTimeout(() => void load(), 5000);
+    };
     const load = async () => {
-      if (!valid()) return;
-      if (busy.current || document.hidden) { timer = setTimeout(() => void load(), 5000); return; }
+      if (!valid() || document.hidden) return;
+      if (busy.current) { scheduleNext(); return; }
       setLoading(pageRef.current?.dir !== configDir);
       try {
         const status = await invoke<FailoverStatus>("get_provider_failover", { configDir: configDir || null });
@@ -72,11 +76,23 @@ export function ProviderFailoverPage({ lang, configDir, active = true, onChange 
       } catch (error) {
         if (valid()) setWarning(errorText(error));
       } finally {
-        if (valid()) { setLoading(false); timer = setTimeout(() => void load(), 5000); }
+        if (valid()) { setLoading(false); scheduleNext(); }
       }
     };
+    const onVisibility = () => {
+      if (document.hidden) {
+        if (timer) { clearTimeout(timer); timer = undefined; }
+      } else {
+        void load();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
     void load();
-    return () => { ++generation.current; if (timer) clearTimeout(timer); };
+    return () => {
+      ++generation.current;
+      if (timer) clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
   }, [active, configDir, refresh]);
 
   const view = page?.dir === configDir ? page : null;
@@ -171,7 +187,13 @@ export function ProviderFailoverPage({ lang, configDir, active = true, onChange 
   };
   const primary = status?.primary;
   const recent = status?.runtime.lastProviderId === primary?.id ? primary : providers.find((provider) => provider.id === status?.runtime.lastProviderId);
-  const uptime = status ? `${Math.floor(status.runtime.uptimeSeconds / 3600)}h ${Math.floor(status.runtime.uptimeSeconds % 3600 / 60)}m` : "—";
+  const recentLabel = recent?.providerName
+    || (status?.runtime.lastProviderId
+      ? (status.runtime.lastProviderId.startsWith("official:")
+        ? tr("官方账号", "Official account")
+        : status.runtime.lastProviderId)
+      : tr("等待请求", "Waiting for requests"));
+  const uptime = status?.running ? `${Math.floor(status.runtime.uptimeSeconds / 3600)}h ${Math.floor(status.runtime.uptimeSeconds % 3600 / 60)}m` : "—";
   const fieldError = (key: keyof NonNullable<typeof parsed>["errors"]) => parsed?.errors[key];
 
   return <section className="cx-failover" aria-busy={loading || controlsBusy}>
@@ -207,7 +229,7 @@ export function ProviderFailoverPage({ lang, configDir, active = true, onChange 
 
       <section className="cx-failover-card cx-failover-tuning"><div className="cx-failover-card-heading"><h4><Clock3 size={18} />{tr("重试、超时与恢复", "Retries, timeouts & recovery")}</h4><span className="cx-failover-section-note">{tr("自动故障转移时生效", "Applied during automatic failover")}</span></div>{(["retry", "timeout", "recovery"] as const).map((group) => <div className={`cx-failover-field-group cx-failover-field-group--${group}`} key={group}><h5>{group === "retry" ? tr("重试策略", "Retry policy") : group === "timeout" ? tr("超时时间", "Timeouts") : tr("故障恢复", "Recovery policy")}</h5><div className="cx-failover-fields">{routingFields.filter((field) => field.group === group).map((field) => <label key={field.key} htmlFor={`${id}-${field.key}`}>{zh ? field.zh : field.en}<div className="cx-failover-field-input"><input id={`${id}-${field.key}`} type="number" min={field.min} max={field.max} step={field.key === "circuitErrorRateThreshold" ? "any" : 1} value={draft[field.key]} disabled={controlsBusy} aria-invalid={Boolean(fieldError(field.key))} aria-describedby={`${id}-${field.key}-hint`} onChange={(event) => edit({ [field.key]: event.target.value })} /><span>{field.min}–{field.max}</span></div><small id={`${id}-${field.key}-hint`} className={fieldError(field.key) ? "cx-failover-field-error" : ""}>{fieldError(field.key) ? tr(`请输入 ${field.min}–${field.max} 范围内的${field.key === "circuitErrorRateThreshold" ? "数值" : "整数"}。`, `Enter ${field.min}–${field.max}${field.key === "circuitErrorRateThreshold" ? "." : " (whole numbers)."}`) : zh ? field.hintZh : field.hintEn}</small></label>)}</div></div>)}</section>
 
-      <section className="cx-failover-card cx-failover-runtime"><div className="cx-failover-card-heading"><h4><Activity size={18} />{tr("运行状态", "Runtime status")}</h4><span className="cx-failover-section-note">{tr("运行时间", "Uptime")} {uptime}</span></div><dl><div><dt>{tr("处理请求", "Requests")}</dt><dd>{status.runtime.requestCount.toLocaleString()}</dd></div><div><dt>{tr("成功 / 失败", "Succeeded / failed")}</dt><dd>{status.runtime.successCount.toLocaleString()} <span>/ {status.runtime.failureCount.toLocaleString()}</span></dd></div><div><dt>{tr("自动切换", "Failovers")}</dt><dd>{status.runtime.failoverCount.toLocaleString()}</dd></div><div><dt>{tr("正在处理", "In progress")}</dt><dd>{status.runtime.inFlight.toLocaleString()}</dd></div></dl><div className="cx-failover-runtime-current"><span>{tr("最近使用", "Last used")}</span><strong>{recent?.providerName || tr("等待请求", "Waiting for requests")}</strong>{status.runtime.lastRequestAt && <time>{new Date(status.runtime.lastRequestAt).toLocaleTimeString(lang === "zh" ? "zh-CN" : "en-US", { hour: "2-digit", minute: "2-digit" })}</time>}</div>{status.message && <p className="cx-failover-runtime-note">{status.message}</p>}{status.runtime.lastError && <p className="cx-failover-runtime-note"><AlertCircle size={15} />{status.runtime.lastError}</p>}</section>
+      <section className="cx-failover-card cx-failover-runtime"><div className="cx-failover-card-heading"><h4><Activity size={18} />{tr("运行状态", "Runtime status")}</h4><span className="cx-failover-section-note">{tr("运行时间", "Uptime")} {uptime}</span></div><dl><div><dt>{tr("处理请求", "Requests")}</dt><dd>{status.runtime.requestCount.toLocaleString()}</dd></div><div><dt>{tr("成功 / 失败", "Succeeded / failed")}</dt><dd>{status.runtime.successCount.toLocaleString()} <span>/ {status.runtime.failureCount.toLocaleString()}</span></dd></div><div><dt>{tr("自动切换", "Failovers")}</dt><dd>{status.runtime.failoverCount.toLocaleString()}</dd></div><div><dt>{tr("正在处理", "In progress")}</dt><dd>{status.runtime.inFlight.toLocaleString()}</dd></div></dl><div className="cx-failover-runtime-current"><span>{tr("最近使用", "Last used")}</span><strong>{recentLabel}</strong>{status.runtime.lastRequestAt && <time>{new Date(status.runtime.lastRequestAt).toLocaleTimeString(lang === "zh" ? "zh-CN" : "en-US", { hour: "2-digit", minute: "2-digit" })}</time>}</div>{status.message && <p className="cx-failover-runtime-note">{status.message}</p>}{status.runtime.lastError && <p className="cx-failover-runtime-note"><AlertCircle size={15} />{status.runtime.lastError}</p>}</section>
       <p className="cx-failover-bottom-note">{tr("回复已经开始后不会重复发送。关闭窗口仍会在后台运行；完全退出后路由停止，需要协议转换的供应商请保持 Codex-X 运行。", "A reply that has already started is never replayed. Closing the window keeps routing active. Quitting stops the router; keep Codex-X running for providers that need protocol conversion.")}</p>
       {saveError && <div className="cx-failover-message cx-failover-message--warning" role="alert"><AlertCircle size={18} /><span>{saveError}</span></div>}
       {notice && <div className="cx-failover-message cx-failover-message--success" role="status"><CheckCircle2 size={18} /><span>{notice}</span></div>}

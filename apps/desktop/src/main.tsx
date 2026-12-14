@@ -17,7 +17,9 @@ import { PromptsPage } from "./pages/PromptsPage";
 import { SkillsMcpPage, type SkillsMcpNoteKind } from "./pages/SkillsMcpPage";
 import { useProviderBalances } from "./providerBalance";
 import { ProvidersPage, type ProviderCopy, type ProviderRow } from "./pages/ProvidersPage";
+import { AppErrorBoundary } from "./components/AppErrorBoundary";
 import { AppShell, type AppTab, type AppTheme } from "./components/AppShell";
+import { readStorage, removeStorage, writeStorage } from "./utils/storage";
 import {
   AppToast,
   StartupWizardDialog,
@@ -385,8 +387,8 @@ function getProviderPageCopy(lang: Lang): ProviderCopy {
       ? `“${providerName}”将从供应商列表中删除，此操作无法撤销。`
       : `“${providerName}” will be removed from the provider list. This cannot be undone.`,
     deleteCurrentDescription: (providerName) => isChinese
-      ? `“${providerName}”当前正在使用。删除前会先切换到其他官方账号，确定继续吗？`
-      : `“${providerName}” is currently active. Codex-X will switch to another official account before deleting it. Continue?`,
+      ? `“${providerName}”当前正在使用。删除前会先切换到官方账号，确定继续吗？`
+      : `“${providerName}” is currently active. Codex-X will switch to an official account before deleting it. Continue?`,
     deleteCancelLabel: isChinese ? "取消" : "Cancel",
     deleteConfirmLabel: isChinese ? "确认删除" : "Delete",
     noBaseUrlLabel: "no base_url",
@@ -743,10 +745,10 @@ function CodexStateLoading({ lang, loading }: { lang: Lang; loading: boolean }) 
 }
 
 function App() {
-  const initialLang = (localStorage.getItem(LANG_KEY) as Lang | null) || "zh";
+  const initialLang = (readStorage(LANG_KEY) as Lang | null) || "zh";
   const [lang, setLang] = React.useState<Lang>(initialLang === "en" ? "en" : "zh");
   const [theme, setTheme] = React.useState<AppTheme>(() =>
-    localStorage.getItem(THEME_KEY) === "dark" ? "dark" : "light",
+    readStorage(THEME_KEY) === "dark" ? "dark" : "light",
   );
   const t = dict[lang];
   const updater = useAppUpdater();
@@ -756,7 +758,7 @@ function App() {
   const [providerMode, setProviderMode] = React.useState<ProviderMode>("list");
   const [instructionMode, setInstructionMode] = React.useState<InstructionMode>("list");
   const [promptInjectionMode, setPromptInjectionMode] = React.useState<PromptInjectionMode>(() =>
-    localStorage.getItem(PROMPT_INJECTION_MODE_KEY) === "replace" ? "replace" : "append",
+    readStorage(PROMPT_INJECTION_MODE_KEY) === "replace" ? "replace" : "append",
   );
   const [skillsMcpTab, setSkillsMcpTab] = React.useState<"mcp" | "skills">("mcp");
   const [editingProviderId, setEditingProviderId] = React.useState<string | null>(null);
@@ -772,7 +774,7 @@ function App() {
   const [selectedPresetId, setSelectedPresetId] = React.useState("custom");
   const [selectedPresetVariantId, setSelectedPresetVariantId] = React.useState("");
   const [officialAuthDirty, setOfficialAuthDirty] = React.useState(false);
-  const [activeProviderId, setActiveProviderId] = React.useState(() => localStorage.getItem(ACTIVE_PROVIDER_KEY) || "");
+  const [activeProviderId, setActiveProviderId] = React.useState(() => readStorage(ACTIVE_PROVIDER_KEY) || "");
   const [savedPrompts, setSavedPrompts] = React.useState<SavedPrompt[]>([]);
   const [builtinPromptStatus, setBuiltinPromptStatus] = React.useState<BuiltinPromptStatus[]>([]);
   const [aboutInfo, setAboutInfo] = React.useState<AboutInfo | null>(null);
@@ -781,14 +783,16 @@ function App() {
   const [updatePromptOpen, setUpdatePromptOpen] = React.useState(false);
   const [sessionStatus, setSessionStatus] = React.useState<SessionSyncStatus | null>(null);
   const [skillsMcpState, setSkillsMcpState] = React.useState<SkillsMcpState | null>(null);
+  const [skillsMcpLoadError, setSkillsMcpLoadError] = React.useState("");
   const [skillsMcpImportPreview, setSkillsMcpImportPreview] = React.useState<SkillsMcpImportPreview | null>(null);
   const [skillsMcpImportOpen, setSkillsMcpImportOpen] = React.useState(false);
   const [startupDiagnostics, setStartupDiagnostics] = React.useState<StartupDiagnostics | null>(null);
   const [startupDiagnosticsError, setStartupDiagnosticsError] = React.useState("");
   const [startupDiagnosticsLoading, setStartupDiagnosticsLoading] = React.useState(false);
   const [startupCheckMode, setStartupCheckMode] = React.useState<"startup" | "manual">("startup");
-  const [startupWizardOpen, setStartupWizardOpen] = React.useState(() => localStorage.getItem(STARTUP_WIZARD_SEEN_KEY) !== "1");
+  const [startupWizardOpen, setStartupWizardOpen] = React.useState(() => readStorage(STARTUP_WIZARD_SEEN_KEY) !== "1");
   const [startupClosing, setStartupClosing] = React.useState(false);
+  const startupCloseTimerRef = React.useRef<number | null>(null);
   const [sessionQuery, setSessionQuery] = React.useState("");
   const deferredSessionQuery = React.useDeferredValue(sessionQuery);
   const [sessionGroupByCwd, setSessionGroupByCwd] = React.useState(false);
@@ -811,6 +815,7 @@ function App() {
   const [providerForm, setProviderForm] = React.useState<SavedProvider>(defaultProviderForm);
   const [providerTomlDraft, setProviderTomlDraft] = React.useState("");
   const [providerTomlDirty, setProviderTomlDirty] = React.useState(false);
+  const providerTomlManualDirtyRef = React.useRef(false);
   const providerApiKeyEditedRef = React.useRef(false);
   const [providerCommonConfigDirty, setProviderCommonConfigDirty] = React.useState(false);
   const [providerDraftRefreshToken, setProviderDraftRefreshToken] = React.useState(0);
@@ -1141,17 +1146,22 @@ function App() {
   }, [lang, releaseInfo.hasUpdate, releaseInfo.status, updater.state.phase]);
 
   React.useEffect(() => {
-    localStorage.setItem(LANG_KEY, lang);
+    document.documentElement.lang = lang === "zh" ? "zh-CN" : "en";
+    writeStorage(LANG_KEY, lang);
   }, [lang]);
 
   React.useLayoutEffect(() => {
     document.documentElement.dataset.theme = theme;
-    localStorage.setItem(THEME_KEY, theme);
+    document.documentElement.style.colorScheme = theme;
+    writeStorage(THEME_KEY, theme);
   }, [theme]);
 
   React.useEffect(() => () => {
     if (themeTransitionTimerRef.current !== null) {
       window.clearTimeout(themeTransitionTimerRef.current);
+    }
+    if (startupCloseTimerRef.current !== null) {
+      window.clearTimeout(startupCloseTimerRef.current);
     }
     document.documentElement.classList.remove("cx-theme-view-transition", "cx-theme-fallback-transition");
   }, []);
@@ -1194,7 +1204,7 @@ function App() {
   }, [theme]);
 
   React.useEffect(() => {
-    localStorage.setItem(PROMPT_INJECTION_MODE_KEY, promptInjectionMode);
+    writeStorage(PROMPT_INJECTION_MODE_KEY, promptInjectionMode);
   }, [promptInjectionMode]);
 
   React.useEffect(() => {
@@ -1244,21 +1254,44 @@ function App() {
       return;
     }
 
-    void invoke<string>("build_provider_toml_draft", {
-      provider: {
-        ...providerForm,
-        id: providerForm.id || customProviderId(providerForm.providerName || providerForm.baseUrl),
-      },
-      newProvider: creatingProvider,
-      configDir: configDir || null,
-    })
-      .then((draft) => {
-        if (requestId === providerDraftRequestRef.current) setProviderTomlDraft(draft);
+    const timer = window.setTimeout(() => {
+      void invoke<string>("build_provider_toml_draft", {
+        provider: {
+          ...providerForm,
+          id: providerForm.id || customProviderId(providerForm.providerName || providerForm.baseUrl),
+        },
+        newProvider: creatingProvider,
+        configDir: configDir || null,
       })
-      .catch(() => {
-        if (requestId === providerDraftRequestRef.current) setProviderTomlDraft(fallback);
-      });
-  }, [configDir, creatingProvider, providerDraftRefreshToken, providerForm, providerMode, providerTomlDirty, providerTomlPreview, state?.configText]);
+        .then((draft) => {
+          if (requestId === providerDraftRequestRef.current) setProviderTomlDraft(draft);
+        })
+        .catch(() => {
+          if (requestId === providerDraftRequestRef.current) setProviderTomlDraft(fallback);
+        });
+    }, 180);
+    return () => window.clearTimeout(timer);
+    // Intentionally track scalar provider fields (excluding providerForm.tomlConfig)
+    // so header-editor updates never trigger a destructive draft regeneration.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    configDir,
+    creatingProvider,
+    providerDraftRefreshToken,
+    providerForm.id,
+    providerForm.providerName,
+    providerForm.baseUrl,
+    providerForm.model,
+    providerForm.apiKey,
+    providerForm.wireApi,
+    providerForm.upstreamApi,
+    providerForm.requiresOpenaiAuth,
+    providerForm.modelMappings,
+    providerMode,
+    providerTomlDirty,
+    providerTomlPreview,
+    state?.configText,
+  ]);
 
   React.useEffect(() => {
     if (tab === "provider" && providerMode === "form") return;
@@ -1483,11 +1516,15 @@ function App() {
     };
   }), [findLocalProviderForRow, lang, officialProfileCount, providerCopySourceForRow, providerRows, providerOrder, state?.codexDir]);
 
+  const hasDetectedProvider = React.useMemo(
+    () => providerRows.some((row) => row.source === "detected"),
+    [providerRows],
+  );
   const balanceRevision = React.useMemo(() => JSON.stringify([
     providerRows.filter(row => row.source !== "official").map(row => [row.source, row.id, row.baseUrl, row.apiKey]),
     savedProviders.map(provider => [provider.id, provider.tomlConfig]),
-    state?.configText,
-  ]), [providerRows, savedProviders, state?.configText]);
+    hasDetectedProvider ? state?.configText : null,
+  ]), [hasDetectedProvider, providerRows, savedProviders, state?.configText]);
   const providerBalances = useProviderBalances(state?.codexDir || configDir, balanceRevision, Boolean(state) && !refreshing);
 
   const saveProviderOrder = async (order: string[]): Promise<boolean> => {
@@ -1566,7 +1603,12 @@ function App() {
   );
 
   React.useEffect(() => {
-    setSelectedSessionIds((ids) => ids.filter((id) => (sessionStatus?.sessions || []).some((item) => item.id === id)));
+    const availableIds = new Set((sessionStatus?.sessions || []).map((item) => item.id));
+    setSelectedSessionIds((ids) => {
+      if (!ids.length) return ids;
+      const next = ids.filter((id) => availableIds.has(id));
+      return next.length === ids.length ? ids : next;
+    });
   }, [sessionStatus?.sessions]);
 
   React.useEffect(() => {
@@ -1857,7 +1899,7 @@ function App() {
     if (!state) return;
     if (state.isOfficialProvider) {
       if (activeProviderId) {
-        localStorage.removeItem(ACTIVE_PROVIDER_KEY);
+        removeStorage(ACTIVE_PROVIDER_KEY);
         setActiveProviderId("");
       }
       return;
@@ -1867,12 +1909,12 @@ function App() {
       ? inferredActiveProviderId
       : "";
     if (mappedProviderId && mappedProviderId !== activeProviderId) {
-      localStorage.setItem(ACTIVE_PROVIDER_KEY, mappedProviderId);
+      writeStorage(ACTIVE_PROVIDER_KEY, mappedProviderId);
       setActiveProviderId(mappedProviderId);
       return;
     }
     if (activeProviderId && !savedProviders.some((item) => item.id === activeProviderId)) {
-      localStorage.removeItem(ACTIVE_PROVIDER_KEY);
+      removeStorage(ACTIVE_PROVIDER_KEY);
       setActiveProviderId("");
     }
   }, [activeProviderId, inferredActiveProviderId, liveProviderId, savedProviders, state]);
@@ -2155,7 +2197,7 @@ function App() {
 
   const saveProviderOnly = () => {
     const pendingProvider = normalizedProviderForm();
-    const preferTomlAuth = providerTomlDirty && !providerApiKeyEditedRef.current;
+    const preferTomlAuth = providerTomlManualDirtyRef.current && !providerApiKeyEditedRef.current;
     const mappingValidation = validateProviderModelMappings(pendingProvider.modelMappings || [], pendingProvider.model, lang);
     if (pendingProvider.modelMappings?.length && pendingProvider.wireApi !== "responses") {
       setError(lang === "zh" ? "模型映射需要 Responses 接口，请将 Wire API 设为 responses" : "Model mappings require the Responses API. Set Wire API to responses");
@@ -2201,6 +2243,9 @@ function App() {
         setEditingProviderId(null);
         setEditingDetectedProvider(false);
         setProviderTomlDirty(false);
+        providerTomlManualDirtyRef.current = false;
+        providerApiKeyEditedRef.current = false;
+        setProviderApiKeyVisible(false);
         setProviderCommonConfigDirty(false);
         setToast(applied && pendingProvider.modelMappings?.length
           ? (lang === "zh" ? "已保存，请重启 Codex 更新模型菜单" : "Saved. Restart Codex to update its model menu")
@@ -2232,7 +2277,7 @@ function App() {
     activateProvider(
       () => applyProviderConfig(provider),
       (result) => {
-        localStorage.setItem(ACTIVE_PROVIDER_KEY, provider.id);
+        writeStorage(ACTIVE_PROVIDER_KEY, provider.id);
         setActiveProviderId(provider.id);
         handleActionResult(result);
         if (provider.modelMappings?.length) {
@@ -2277,13 +2322,27 @@ function App() {
     }
   };
 
-  const testProvider = async (id: string, baseUrl: string, apiKey?: string | null, provider?: SavedProvider) => {
+  const testProvider = async (
+    id: string,
+    baseUrl: string,
+    apiKey?: string | null,
+    provider?: SavedProvider,
+    detectedRow?: ProviderRow,
+  ) => {
     const actionToken = beginActionBusy("testProvider");
+    const requestedDirKey = activeConfigDirKeyRef.current;
     setProviderTestingId(id);
     setError("");
     setToast(lang === "zh" ? "正在检测连接..." : "Testing connection...");
+    const upstreamApi = provider
+      ? providerUpstreamApi(provider)
+      : detectedRow
+        ? providerUpstreamApi(detectedRow)
+        : "responses";
+    const configText = provider?.tomlConfig || (detectedRow?.source === "detected" ? state?.configText || null : null);
     try {
-      const result = await invoke<ProviderConnectionResult>("test_provider_connection", { baseUrl, apiKey: apiKey || null, upstreamApi: provider ? providerUpstreamApi(provider) : "responses", configText: provider?.tomlConfig || null });
+      const result = await invoke<ProviderConnectionResult>("test_provider_connection", { baseUrl, apiKey: apiKey || null, upstreamApi, configText });
+      if (requestedDirKey !== activeConfigDirKeyRef.current) return;
       if (result.ok) {
         setToast(lang === "zh" ? `连接成功，响应延迟 ${result.durationMs}ms` : `Connected, ${result.durationMs}ms latency`);
       } else {
@@ -2291,6 +2350,7 @@ function App() {
         setError(lang === "zh" ? `连接失败：${result.message}` : `Connection failed: ${result.message}`);
       }
     } catch (e) {
+      if (requestedDirKey !== activeConfigDirKeyRef.current) return;
       setToast("");
       setError(String(e));
     } finally {
@@ -2299,13 +2359,11 @@ function App() {
     }
   };
 
-  const saveProviderConfig = saveProviderOnly;
-
   const switchOfficialProvider = (profileId = defaultOfficialProfileId) =>
     activateProvider(
       () => invoke<ActionResult>("switch_official_profile", { configDir: configDir || null, profileId }),
       (result) => {
-        localStorage.removeItem(ACTIVE_PROVIDER_KEY);
+        removeStorage(ACTIVE_PROVIDER_KEY);
         setActiveProviderId("");
         handleActionResult(result);
       },
@@ -2358,17 +2416,22 @@ function App() {
         },
       }),
       (result) => {
-        localStorage.removeItem(ACTIVE_PROVIDER_KEY);
+        removeStorage(ACTIVE_PROVIDER_KEY);
         setActiveProviderId("");
+        providerActivationRevisionRef.current += 1;
+        invalidateOfficialDraftSync();
+        officialAuthDirtyRef.current = false;
         setOfficialAuthDirty(false);
-        setOfficialForm({
-          providerName: officialForm.providerName,
-          model: result.state.model || officialForm.model,
+        const nextOfficial = {
+          providerName: officialFormRef.current.providerName,
+          model: result.state.model || officialFormRef.current.model,
           authJson: "",
           configText: result.state.configText
-            || officialForm.configText
-            || buildOfficialTomlPreview(result.state.model || officialForm.model),
-        });
+            || officialFormRef.current.configText
+            || buildOfficialTomlPreview(result.state.model || officialFormRef.current.model),
+        };
+        officialFormRef.current = nextOfficial;
+        setOfficialForm(nextOfficial);
         handleActionResult(result);
       },
     );
@@ -2414,7 +2477,11 @@ function App() {
   }, [lang]);
 
   const checkForUpdates = React.useCallback(async ({ quiet = false }: { quiet?: boolean } = {}) => {
-    setReleaseInfo({ status: "checking" });
+    setReleaseInfo((current) => ({
+      ...current,
+      status: "checking",
+      updateMethod: aboutInfo?.nativeUpdaterSupported !== false ? "native" : current.updateMethod,
+    }));
     let nativeCheckAttempted = false;
     try {
       if (aboutInfo?.nativeUpdaterSupported !== false) {
@@ -2512,15 +2579,21 @@ function App() {
   const loadSkillsMcp = React.useCallback(async ({ quiet = false }: { quiet?: boolean } = {}) => {
     const request = beginSkillsMcpRequest();
     const actionToken = quiet ? null : beginActionBusy("loadSkillsMcp");
-    if (!quiet) setError("");
+    if (!quiet) {
+      setError("");
+      setSkillsMcpLoadError("");
+    }
     try {
       const result = await invoke<SkillsMcpState>("get_skills_mcp_state", { configDir: request.configDir });
       if (!isCurrentSkillsMcpRequest(request.requestId, request.configDirKey)) return;
       skillsMcpLoadedRef.current = request.configDirKey;
+      setSkillsMcpLoadError("");
       setSkillsMcpState(result);
     } catch (e) {
-      if (!quiet && isCurrentSkillsMcpRequest(request.requestId, request.configDirKey)) {
-        setError(String(e));
+      if (isCurrentSkillsMcpRequest(request.requestId, request.configDirKey)) {
+        const message = String(e);
+        setSkillsMcpLoadError(message);
+        if (!quiet) setError(message);
       }
     } finally {
       if (actionToken !== null) endActionBusy(actionToken);
@@ -2986,6 +3059,9 @@ function App() {
         setProviderForm(next);
         setProviderTomlDraft(next.tomlConfig || buildProviderTomlPreview(next));
         setProviderTomlDirty(false);
+        providerTomlManualDirtyRef.current = false;
+        providerApiKeyEditedRef.current = false;
+        setProviderApiKeyVisible(false);
         setProviderCommonConfigDirty(false);
         setProviderMode("form");
       },
@@ -3019,6 +3095,8 @@ function App() {
     setProviderForm(next);
     setProviderTomlDraft(next.tomlConfig || buildProviderTomlPreview(next));
     setProviderTomlDirty(false);
+    providerTomlManualDirtyRef.current = false;
+    providerApiKeyEditedRef.current = false;
     setProviderCommonConfigDirty(false);
     setProviderApiKeyVisible(false);
     setAvailableProviderModels(variant?.models.map((entry) => ({ id: entry.model })) || []);
@@ -3034,6 +3112,9 @@ function App() {
     setProviderForm(provider);
     setProviderTomlDraft(provider.tomlConfig?.trim() || buildProviderTomlPreview(provider));
     setProviderTomlDirty(false);
+    providerTomlManualDirtyRef.current = false;
+    providerApiKeyEditedRef.current = false;
+    setProviderApiKeyVisible(false);
     setProviderCommonConfigDirty(false);
     setProviderMode("form");
   };
@@ -3051,7 +3132,7 @@ function App() {
         commitSavedProviders(result.providers);
         if (result.activeProviderId) {
           setActiveProviderId(result.activeProviderId);
-          localStorage.setItem(ACTIVE_PROVIDER_KEY, result.activeProviderId);
+          writeStorage(ACTIVE_PROVIDER_KEY, result.activeProviderId);
           setState((current) => current && !current.isOfficialProvider
             ? { ...current, activeSavedProviderId: result.activeProviderId || undefined } : current);
         }
@@ -3084,22 +3165,33 @@ function App() {
     setProviderForm(next);
     setProviderTomlDraft(next.tomlConfig || buildProviderTomlPreview(next));
     setProviderTomlDirty(false);
+    providerTomlManualDirtyRef.current = false;
+    providerApiKeyEditedRef.current = false;
+    setProviderApiKeyVisible(false);
     setProviderCommonConfigDirty(false);
     setProviderMode("form");
   };
 
   const removeProvider = async (id: string, isCurrent: boolean) => {
+    if (loadingTokensRef.current.size || actionBusyTokensRef.current.size) return false;
+    const requestedDirKey = activeConfigDirKeyRef.current;
     const loadingToken = beginLoading();
     setError("");
     try {
+      let switchedResult: ActionResult | null = null;
       if (isCurrent) {
-        const result = await invoke<ActionResult>("switch_official_provider", { configDir: configDir || null });
-        localStorage.removeItem(ACTIVE_PROVIDER_KEY);
+        providerActivationRevisionRef.current += 1;
+        invalidateSessionStatus();
+        switchedResult = await invoke<ActionResult>("switch_official_provider", { configDir: configDir || null });
+        removeStorage(ACTIVE_PROVIDER_KEY);
         setActiveProviderId("");
-        setState(result.state);
       }
       await invoke<void>("delete_saved_provider", { id, configDir: configDir || null });
+      if (requestedDirKey !== activeConfigDirKeyRef.current) return true;
       const providerList = await invoke<SavedProvider[]>("list_saved_providers");
+      if (switchedResult) {
+        void handleActionResult({ ...switchedResult, message: lang === "zh" ? "供应商已删除" : "Provider deleted" });
+      }
       commitSavedProviders(providerList);
       setToast(lang === "zh" ? "供应商已删除" : "Provider deleted");
       return true;
@@ -3146,7 +3238,7 @@ function App() {
           configDir: directory || null, profileId: survivor.id,
         });
         if (!isCurrentContext()) return false;
-        localStorage.removeItem(ACTIVE_PROVIDER_KEY);
+        removeStorage(ACTIVE_PROVIDER_KEY);
         setActiveProviderId("");
         await handleActionResult(result);
       }
@@ -3358,9 +3450,13 @@ function App() {
   };
 
   const closeStartupWizard = () => {
-    if (startupCheckMode === "startup") localStorage.setItem(STARTUP_WIZARD_SEEN_KEY, "1");
+    if (startupCheckMode === "startup") writeStorage(STARTUP_WIZARD_SEEN_KEY, "1");
     setStartupClosing(true);
-    window.setTimeout(() => {
+    if (startupCloseTimerRef.current !== null) {
+      window.clearTimeout(startupCloseTimerRef.current);
+    }
+    startupCloseTimerRef.current = window.setTimeout(() => {
+      startupCloseTimerRef.current = null;
       setStartupWizardOpen(false);
       setStartupClosing(false);
     }, 260);
@@ -3377,12 +3473,70 @@ function App() {
   };
 
   const openConfigurationChecks = () => {
+    if (startupCloseTimerRef.current !== null) {
+      window.clearTimeout(startupCloseTimerRef.current);
+      startupCloseTimerRef.current = null;
+    }
     configHealth.dismiss();
     setStartupCheckMode("manual");
     setStartupClosing(false);
     setStartupWizardOpen(true);
     refresh(true);
   };
+
+  const isNativeUpdateDialog = releaseInfo.updateMethod === "native"
+    || (releaseInfo.status === "checking" && aboutInfo?.nativeUpdaterSupported !== false);
+
+  const providerPageCopy = React.useMemo(() => getProviderPageCopy(lang), [lang]);
+  const availableProviderModelIds = React.useMemo(
+    () => availableProviderModels.map((model) => model.id),
+    [availableProviderModels],
+  );
+  const aboutPageCopy = React.useMemo(() => ({
+    eyebrow: "About",
+    title: lang === "zh" ? "关于 Codex-X" : "About Codex-X",
+    appVersionLabel: `Codex-X ${lang === "zh" ? "版本" : "Version"}`,
+    codexVersionLabel: `Codex CLI ${lang === "zh" ? "版本" : "Version"}`,
+    codexHomeLabel: "CODEX_HOME",
+    projectLabel: lang === "zh" ? "项目地址" : "Project",
+    openProjectLabel: lang === "zh" ? "打开项目主页" : "Open project",
+    openIssuesLabel: lang === "zh" ? "反馈问题" : "Issues",
+    releasesEyebrow: "GitHub Releases",
+    releasesTitle: lang === "zh" ? "更新检查" : "Update check",
+    releaseStatusLabel: lang === "zh" ? "状态" : "Status",
+    latestVersionLabel: lang === "zh" ? "最新版本" : "Latest version",
+    checkUpdateLabel: lang === "zh" ? "检查更新" : "Check updates",
+    openReleasesLabel: lang === "zh" ? "打开下载页" : "Open releases",
+  }), [lang]);
+  const settingsPageCopy = React.useMemo(() => ({
+    eyebrow: "Settings",
+    title: t.settings.title,
+    languageTitle: t.settings.language,
+    languageDescription: t.settings.languageDesc,
+    chineseLabel: t.settings.zh,
+    englishLabel: t.settings.en,
+    productTitle: t.settings.productName,
+    productDescription: t.settings.productDesc,
+    productValue: "Codex-X",
+    recheckTitle: lang === "zh" ? "环境与配置检查" : "Environment & configuration check",
+    recheckDescription: lang === "zh"
+      ? "查看 Codex 环境与配置状态，按需检查和修复。"
+      : "Review your Codex environment and configuration, and repair issues when needed.",
+    recheckLabel: lang === "zh" ? "检查" : "Check",
+    restartTitle: lang === "zh" ? "Codex 桌面客户端" : "Codex desktop app",
+    restartDescription: lang === "zh"
+      ? "重新启动本机的 Codex（ChatGPT）桌面客户端，不会重启 Codex-X。"
+      : "Restart the local Codex (ChatGPT) desktop app without restarting Codex-X.",
+    restartLabel: lang === "zh" ? "重启 Codex" : "Restart Codex",
+    restartTargetLabel: lang === "zh" ? "Codex（ChatGPT）桌面客户端" : "Codex (ChatGPT) desktop app",
+    restartConfirmTitle: lang === "zh" ? "重启 Codex？" : "Restart Codex?",
+    restartConfirmDescription: lang === "zh"
+      ? "正在运行的 Codex 窗口会关闭并重新打开，未保存的输入可能丢失。"
+      : "The running Codex window will close and reopen. Unsaved input may be lost.",
+    restartCancelLabel: lang === "zh" ? "取消" : "Cancel",
+    restartConfirmLabel: lang === "zh" ? "确认重启" : "Restart",
+    restartingLabel: lang === "zh" ? "正在重启" : "Restarting",
+  }), [lang, t]);
 
   return (
     <AppShell
@@ -3439,18 +3593,18 @@ function App() {
         }}
       />}
       <UpdateDialog
-        open={updatePromptOpen && Boolean(releaseInfo.hasUpdate)}
+        open={updatePromptOpen && (Boolean(releaseInfo.hasUpdate) || isNativeUpdateDialog)}
         lang={lang}
-        state={releaseInfo.updateMethod === "native" ? updater.state : undefined}
+        state={isNativeUpdateDialog ? updater.state : undefined}
         currentVersion={aboutInfo?.appVersion}
         latestVersion={releaseInfo.latestVersion}
         onClose={() => setUpdatePromptOpen(false)}
-        onUpdate={releaseInfo.updateMethod === "native" ? updater.downloadAndInstall : undefined}
-        onRetry={releaseInfo.updateMethod === "native" ? async () => {
+        onUpdate={isNativeUpdateDialog ? updater.downloadAndInstall : undefined}
+        onRetry={isNativeUpdateDialog ? async () => {
           if (updater.state.failure === "check") await checkForUpdates();
           else await updater.retry();
         } : undefined}
-        onRestart={releaseInfo.updateMethod === "native" ? updater.restart : undefined}
+        onRestart={isNativeUpdateDialog ? updater.restart : undefined}
         onDownload={() => {
           setUpdatePromptOpen(false);
           openExternalUrl(releaseInfo.htmlUrl);
@@ -3523,7 +3677,7 @@ function App() {
             {state && tab === "provider" && (
               <ProvidersPage
                 lang={lang}
-                copy={getProviderPageCopy(lang)}
+                copy={providerPageCopy}
                 mode={providerMode}
                 creatingProvider={creatingProvider}
                 selectedPresetId={selectedPresetId}
@@ -3570,7 +3724,7 @@ function App() {
                 providerTomlDraft={providerTomlDraft}
                 providerTomlRef={providerTomlEditorRef}
                 apiKeyVisible={providerApiKeyVisible}
-                availableModels={availableProviderModels.map((model) => model.id)}
+                availableModels={availableProviderModelIds}
                 fetchingModels={providerModelsLoading}
                 onImportCcSwitch={importFromCcSwitch}
                 onAddProvider={openAddProvider}
@@ -3594,7 +3748,7 @@ function App() {
                 }}
                 onTestProvider={(row) => {
                   const local = findLocalProviderForRow(row);
-                  void testProvider(row.testingKey || `${row.source}-${row.id}`, row.baseUrl, local?.apiKey || row.apiKey || null, local);
+                  void testProvider(row.testingKey || `${row.source}-${row.id}`, row.baseUrl, local?.apiKey || row.apiKey || null, local, row);
                 }}
                 onEditProvider={(row) => {
                   if (row.source === "official") {
@@ -3625,6 +3779,9 @@ function App() {
                   setCreatingProvider(false);
                   setEditingDetectedProvider(false);
                   setProviderTomlDirty(false);
+                  providerTomlManualDirtyRef.current = false;
+                  providerApiKeyEditedRef.current = false;
+                  setProviderApiKeyVisible(false);
                   setProviderCommonConfigDirty(false);
                 }}
                 onOfficialModelChange={changeOfficialModel}
@@ -3670,6 +3827,7 @@ function App() {
                   setProviderTomlDraft(value);
                   setProviderTomlDirty(true);
                   if (origin === "manual") {
+                    providerTomlManualDirtyRef.current = true;
                     providerApiKeyEditedRef.current = false;
                     setProviderCommonConfigDirty(true);
                   }
@@ -3677,20 +3835,25 @@ function App() {
                 onProviderHeadersConfigChange={(value) => {
                   providerDraftRequestRef.current += 1;
                   setProviderTomlDraft(value);
+                  setProviderTomlDirty(true);
                   setProviderForm((current) => ({ ...current, tomlConfig: value }));
                 }}
                 onResetProviderToml={() => {
                   providerDraftRequestRef.current += 1;
+                  const baseToml = creatingProvider ? providerCreationBase.trim() : "";
+                  setProviderForm((current) => ({ ...current, tomlConfig: baseToml }));
                   setProviderTomlDraft(
-                    providerForm.tomlConfig?.trim()
+                    baseToml
                     || state?.configText?.trim()
                     || providerTomlPreview,
                   );
                   setProviderTomlDirty(false);
+                  providerTomlManualDirtyRef.current = false;
+                  providerApiKeyEditedRef.current = false;
                   setProviderCommonConfigDirty(false);
                   setProviderDraftRefreshToken((token) => token + 1);
                 }}
-                onSaveProvider={saveProviderConfig}
+                onSaveProvider={saveProviderOnly}
               />
             )}
 
@@ -3748,8 +3911,10 @@ function App() {
 
             {state && (tab === "skillsMcp" || visitedTabs.has("skillsMcp")) && (
               <SkillsMcpPage
+                active={tab === "skillsMcp"}
                 lang={lang}
                 state={skillsMcpState}
+                loadError={skillsMcpLoadError}
                 activeTab={skillsMcpTab}
                 actionBusy={actionBusy}
                 importOpen={skillsMcpImportOpen}
@@ -3857,22 +4022,7 @@ function App() {
 
             {tab === "about" && (
               <AboutPage
-                copy={{
-                  eyebrow: "About",
-                  title: lang === "zh" ? "关于 Codex-X" : "About Codex-X",
-                  appVersionLabel: `Codex-X ${lang === "zh" ? "版本" : "Version"}`,
-                  codexVersionLabel: `Codex CLI ${lang === "zh" ? "版本" : "Version"}`,
-                  codexHomeLabel: "CODEX_HOME",
-                  projectLabel: lang === "zh" ? "项目地址" : "Project",
-                  openProjectLabel: lang === "zh" ? "打开项目主页" : "Open project",
-                  openIssuesLabel: lang === "zh" ? "反馈问题" : "Issues",
-                  releasesEyebrow: "GitHub Releases",
-                  releasesTitle: lang === "zh" ? "更新检查" : "Update check",
-                  releaseStatusLabel: lang === "zh" ? "状态" : "Status",
-                  latestVersionLabel: lang === "zh" ? "最新版本" : "Latest version",
-                  checkUpdateLabel: lang === "zh" ? "检查更新" : "Check updates",
-                  openReleasesLabel: lang === "zh" ? "打开下载页" : "Open releases",
-                }}
+                copy={aboutPageCopy}
                 appVersion={aboutInfo?.appVersion || (aboutLoading ? (lang === "zh" ? "正在检测" : "Detecting") : "-")}
                 codexVersion={aboutInfo?.codexVersion || (aboutLoading
                   ? (lang === "zh" ? "正在检测..." : "Detecting...")
@@ -3926,35 +4076,7 @@ function App() {
                   repairing={configHealth.repairing}
                   error={configHealth.error}
                 />}
-                copy={{
-                  eyebrow: "Settings",
-                  title: t.settings.title,
-                  languageTitle: t.settings.language,
-                  languageDescription: t.settings.languageDesc,
-                  chineseLabel: t.settings.zh,
-                  englishLabel: t.settings.en,
-                  productTitle: t.settings.productName,
-                  productDescription: t.settings.productDesc,
-                  productValue: "Codex-X",
-                  recheckTitle: lang === "zh" ? "环境与配置检查" : "Environment & configuration check",
-                  recheckDescription: lang === "zh"
-                    ? "查看 Codex 环境与配置状态，按需检查和修复。"
-                    : "Review your Codex environment and configuration, and repair issues when needed.",
-                  recheckLabel: lang === "zh" ? "检查" : "Check",
-                  restartTitle: lang === "zh" ? "Codex 桌面客户端" : "Codex desktop app",
-                  restartDescription: lang === "zh"
-                    ? "重新启动本机的 Codex（ChatGPT）桌面客户端，不会重启 Codex-X。"
-                    : "Restart the local Codex (ChatGPT) desktop app without restarting Codex-X.",
-                  restartLabel: lang === "zh" ? "重启 Codex" : "Restart Codex",
-                  restartTargetLabel: lang === "zh" ? "Codex（ChatGPT）桌面客户端" : "Codex (ChatGPT) desktop app",
-                  restartConfirmTitle: lang === "zh" ? "重启 Codex？" : "Restart Codex?",
-                  restartConfirmDescription: lang === "zh"
-                    ? "正在运行的 Codex 窗口会关闭并重新打开，未保存的输入可能丢失。"
-                    : "The running Codex window will close and reopen. Unsaved input may be lost.",
-                  restartCancelLabel: lang === "zh" ? "取消" : "Cancel",
-                  restartConfirmLabel: lang === "zh" ? "确认重启" : "Restart",
-                  restartingLabel: lang === "zh" ? "正在重启" : "Restarting",
-                }}
+                copy={settingsPageCopy}
                 onLanguageChange={setLang}
                 recheckBusy={loading || refreshing}
                 restartBusy={restartCodexBusy}
@@ -3968,5 +4090,9 @@ function App() {
 }
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
-  <React.StrictMode><App /></React.StrictMode>,
+  <React.StrictMode>
+    <AppErrorBoundary>
+      <App />
+    </AppErrorBoundary>
+  </React.StrictMode>,
 );

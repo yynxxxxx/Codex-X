@@ -29,6 +29,16 @@
 .cx-app-toast--error {
   border-color: rgba(239, 68, 68, 0.34);
   box-shadow: 0 12px 32px rgba(239, 68, 68, 0.13), 0 4px 14px rgba(25, 32, 44, 0.1);
+  pointer-events: auto;
+  user-select: text;
+  animation:
+    cx-app-toast-enter 180ms ease-out both,
+    cx-app-toast-exit 180ms ease-in 8s forwards;
+}
+
+.cx-app-toast--error:hover,
+.cx-app-toast--error:focus-within {
+  animation-play-state: paused;
 }
 
 .cx-app-toast--loading {
@@ -410,6 +420,12 @@
   .cx-update-progress-track--indeterminate > span {
     animation: none;
     transform: translateX(80%);
+  }
+
+  .cx-app-toast-dot,
+  .cx-app-toast-loader,
+  .cx-dialog-spin {
+    animation: none;
   }
 }
 

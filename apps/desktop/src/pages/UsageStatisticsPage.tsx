@@ -141,7 +141,8 @@ function UsageTrend({ days, lang, copy }: { days: UsageDay[]; lang: Language; co
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
   const barsRef = useRef<(SVGGElement | null)[]>([]);
   const peakIndex = days.reduce((winner, day, index) => day.totalTokens > (days[winner]?.totalTokens ?? -1) ? index : winner, 0);
-  const selectedIndex = Math.max(0, selectedDate ? days.findIndex((day) => day.date === selectedDate) : peakIndex);
+  const matchedIndex = selectedDate ? days.findIndex((day) => day.date === selectedDate) : -1;
+  const selectedIndex = matchedIndex >= 0 ? matchedIndex : peakIndex;
   const selected = days[selectedIndex];
   const chartWidth = Math.max(600, days.length * 13 + 56);
   const chartHeight = 218;

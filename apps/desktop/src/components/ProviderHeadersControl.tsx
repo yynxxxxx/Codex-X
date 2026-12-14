@@ -45,7 +45,17 @@ export function ProviderHeadersControl({ lang, configText, disabled = false, onC
     };
   }, []);
 
-  useEffect(() => { void control.current?.load(configText); }, [configText]);
+  const mounted = useRef(false);
+  useEffect(() => {
+    if (!mounted.current) {
+      mounted.current = true;
+      return undefined;
+    }
+    const timer = window.setTimeout(() => {
+      void control.current?.load(configText);
+    }, 220);
+    return () => window.clearTimeout(timer);
+  }, [configText]);
 
   const errorText = state.error === "read"
     ? lang === "zh" ? "无法读取 Headers，请检查供应商 TOML 后重试。" : "Could not read headers. Check the provider TOML and retry."

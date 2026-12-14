@@ -19,7 +19,11 @@ export function CodexLanguageControl({ lang, configDir, active = true, disabled 
   const status = detected.configDir === configDir ? detected.value : cachedCodexLanguageStatus(configDir);
   const setStatus = (value: CodexLanguageStatus) => {
     rememberCodexLanguageStatus(configDir, value);
-    setDetected({ configDir, value });
+    setDetected((previous) => (
+      previous.configDir === configDir && JSON.stringify(previous.value) === JSON.stringify(value)
+        ? previous
+        : { configDir, value }
+    ));
   };
   const [busy, setBusy] = useState(false);
   const [readError, setReadError] = useState("");
@@ -42,7 +46,7 @@ export function CodexLanguageControl({ lang, configDir, active = true, disabled 
     let disposed = false;
     let loading = false;
     const load = async () => {
-      if (loading || disposed || !active || operationInFlight.current || parentBusy.current) return;
+      if (loading || disposed || !active || document.hidden || operationInFlight.current || parentBusy.current) return;
       loading = true;
       const request = ++statusRequest.current;
       try {
@@ -54,9 +58,17 @@ export function CodexLanguageControl({ lang, configDir, active = true, disabled 
         if (!disposed && generation.current === current && request === statusRequest.current && !operationInFlight.current && !parentBusy.current) setReadError(String(cause));
       } finally { loading = false; }
     };
-    if (active) void load();
+    const onVisibility = () => {
+      if (!document.hidden && active) void load();
+    };
+    if (active && !document.hidden) void load();
     const interval = active ? window.setInterval(() => { void load(); }, 1800) : undefined;
-    return () => { disposed = true; if (interval !== undefined) window.clearInterval(interval); };
+    if (active) document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      disposed = true;
+      if (interval !== undefined) window.clearInterval(interval);
+      if (active) document.removeEventListener("visibilitychange", onVisibility);
+    };
   }, [configDir, active]);
 
   const save = async (enabled: boolean) => {

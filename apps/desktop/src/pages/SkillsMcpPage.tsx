@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { memo, useId, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   Blocks,
@@ -24,8 +24,10 @@ export type SkillsMcpNoteKind = "mcp" | "skill";
 type MaybeAsyncAction = () => void | Promise<void>;
 
 export type SkillsMcpPageProps = {
+  active?: boolean;
   lang: Lang;
   state: SkillsMcpState | null;
+  loadError?: string;
   activeTab: SkillsMcpTab;
   actionBusy: string;
   noteBusyKey: string;
@@ -306,9 +308,11 @@ function ImportPreviewContent({ preview, copy }: { preview: SkillsMcpImportPrevi
   );
 }
 
-export function SkillsMcpPage({
+export const SkillsMcpPage = memo(function SkillsMcpPage({
+  active = true,
   lang,
   state,
+  loadError = "",
   activeTab,
   actionBusy,
   noteBusyKey,
@@ -327,8 +331,10 @@ export function SkillsMcpPage({
   onToggleMcp,
   onSaveNote,
 }: SkillsMcpPageProps) {
-  const copy = getCopy(lang);
+  const copy = useMemo(() => getCopy(lang), [lang]);
+  void active;
   const tabId = useId();
+  const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const anyBusy = Boolean(actionBusy);
   const importBusy = actionBusy === "importExistingSkillsMcp";
   const activeItems = activeTab === "mcp" ? state?.mcpServers ?? [] : state?.skills ?? [];
@@ -398,35 +404,46 @@ export function SkillsMcpPage({
       </header>
 
       {!state ? (
-        <div className="cx-skills-empty cx-skills-empty--loading" role="status">
-          <Loader2 size={23} className="cx-skills-spin" aria-hidden="true" />
-          <span>{copy.loading}</span>
-        </div>
+        loadError && actionBusy !== "loadSkillsMcp" ? (
+          <div className="cx-skills-empty" role="alert">
+            <AlertCircle size={23} aria-hidden="true" />
+            <span>{loadError}</span>
+            <Button variant="secondary" icon={<RefreshCw />} onClick={() => run(onLoad)} disabled={anyBusy}>
+              {lang === "zh" ? "重试" : "Retry"}
+            </Button>
+          </div>
+        ) : (
+          <div className="cx-skills-empty cx-skills-empty--loading" role="status">
+            <Loader2 size={23} className="cx-skills-spin" aria-hidden="true" />
+            <span>{copy.loading}</span>
+          </div>
+        )
       ) : (
         <>
           <div className="cx-skills-tabs" role="tablist" aria-label="Skills and MCP">
-            <button
-              id={`${tabId}-mcp-tab`}
-              type="button"
-              role="tab"
-              aria-selected={activeTab === "mcp"}
-              aria-controls={`${tabId}-mcp-panel`}
-              className={cx("cx-skills-tab", activeTab === "mcp" && "cx-skills-tab--active")}
-              onClick={() => onTabChange("mcp")}
-            >
-              MCP <span>{state.mcpServers.length}</span>
-            </button>
-            <button
-              id={`${tabId}-skills-tab`}
-              type="button"
-              role="tab"
-              aria-selected={activeTab === "skills"}
-              aria-controls={`${tabId}-skills-panel`}
-              className={cx("cx-skills-tab", activeTab === "skills" && "cx-skills-tab--active")}
-              onClick={() => onTabChange("skills")}
-            >
-              Skills <span>{state.skills.length}</span>
-            </button>
+            {(["mcp", "skills"] as const).map((value, index, tabs) => (
+              <button
+                key={value}
+                ref={(element) => { tabRefs.current[index] = element; }}
+                id={`${tabId}-${value}-tab`}
+                type="button"
+                role="tab"
+                aria-selected={activeTab === value}
+                tabIndex={activeTab === value ? 0 : -1}
+                aria-controls={`${tabId}-${value}-panel`}
+                className={cx("cx-skills-tab", activeTab === value && "cx-skills-tab--active")}
+                onClick={() => onTabChange(value)}
+                onKeyDown={(event) => {
+                  if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+                  event.preventDefault();
+                  const next = event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 : (index + (event.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length;
+                  onTabChange(tabs[next]);
+                  tabRefs.current[next]?.focus();
+                }}
+              >
+                {value === "mcp" ? "MCP" : "Skills"} <span>{value === "mcp" ? state.mcpServers.length : state.skills.length}</span>
+              </button>
+            ))}
           </div>
 
           <p className="cx-skills-help">
@@ -503,6 +520,7 @@ export function SkillsMcpPage({
         }}
         title={copy.importTitle}
         description={copy.importDescription}
+        closeLabel={copy.cancel}
         size="lg"
         closeOnBackdrop={!importBusy}
         closeOnEscape={!importBusy}
@@ -532,6 +550,7 @@ export function SkillsMcpPage({
         onClose={closeNoteEditor}
         title={copy.noteTitle}
         description={noteTarget ? copy.noteDescription(noteTarget.name) : undefined}
+        closeLabel={copy.cancel}
         size="sm"
         closeOnBackdrop={!noteBusy}
         closeOnEscape={!noteBusy}
@@ -570,4 +589,9 @@ export function SkillsMcpPage({
       </ModalShell>
     </section>
   );
-}
+}, (prev, next) => (
+  prev.active === false
+  && next.active === false
+  && !prev.importOpen
+  && !next.importOpen
+));

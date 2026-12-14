@@ -201,6 +201,9 @@ export function OverviewPage({
             type="text"
             value={homeInputValue}
             onChange={(event) => onConfigDirChange(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && !loading) onRefresh();
+            }}
             placeholder={text.directoryPlaceholder}
             disabled={loading}
             spellCheck={false}
