@@ -34,6 +34,8 @@ pub(super) struct NativeResponseStream<R: Read> {
     pending: Vec<u8>,
     offset: usize,
     frame: Vec<u8>,
+    frame_offset: usize,
+    frame_scan: usize,
     started: bool,
     completed: bool,
     recognized: bool,
@@ -49,6 +51,8 @@ impl<R: Read> NativeResponseStream<R> {
             pending: Vec::new(),
             offset: 0,
             frame: Vec::new(),
+            frame_offset: 0,
+            frame_scan: 0,
             started: false,
             completed: false,
             recognized: false,
@@ -121,22 +125,37 @@ impl<R: Read> NativeResponseStream<R> {
     }
     fn inspect(&mut self, bytes: &[u8]) -> io::Result<()> {
         self.frame.extend_from_slice(bytes);
-        if self.frame.len() > MAX_PREFIX {
+        if self.frame.len() - self.frame_offset > MAX_PREFIX {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "Responses SSE 事件超过读取上限",
             ));
         }
-        while let Some((end, skip)) = frame_end(&self.frame) {
-            let block = self.frame[..end].to_vec();
-            self.frame.drain(..end + skip);
+        loop {
+            let start = self.frame_scan.max(self.frame_offset);
+            let Some((end, skip)) = frame_end_from(&self.frame, start) else {
+                self.frame_scan = self.frame.len().saturating_sub(3).max(self.frame_offset);
+                break;
+            };
+            let block = self.frame[self.frame_offset..end].to_vec();
+            self.frame_offset = end + skip;
+            self.frame_scan = self.frame_offset;
             self.inspect_frame(&block)?;
+        }
+        if self.frame_offset == self.frame.len() {
+            self.frame.clear();
+            self.frame_offset = 0;
+            self.frame_scan = 0;
+        } else if self.frame_offset >= 64 * 1024 {
+            self.frame.drain(..self.frame_offset);
+            self.frame_scan = self.frame_scan.saturating_sub(self.frame_offset);
+            self.frame_offset = 0;
         }
         // Some legacy streams expose plain text data without full SSE framing.
         // They still commit output immediately; only recognized lifecycle JSON
         // receives the semantic preflight above.
         if !self.started {
-            if let Ok(text) = std::str::from_utf8(&self.frame) {
+            if let Ok(text) = std::str::from_utf8(&self.frame[self.frame_offset..]) {
                 let text = text.trim_start();
                 if let Some(data) = text.strip_prefix("data:") {
                     let first = data.trim_start().as_bytes().first().copied();
@@ -193,8 +212,11 @@ impl<R: Read> Read for NativeResponseStream<R> {
                         ));
                     }
                     self.started = !self.pending.is_empty();
-                } else if !self.frame.is_empty() {
-                    let tail = std::mem::take(&mut self.frame);
+                } else if self.frame_offset < self.frame.len() {
+                    let tail = self.frame[self.frame_offset..].to_vec();
+                    self.frame.clear();
+                    self.frame_offset = 0;
+                    self.frame_scan = 0;
                     self.inspect_frame(&tail)?;
                 }
                 if !self.started || (self.recognized && !self.completed) {
@@ -228,8 +250,8 @@ impl<R: Read> Read for NativeResponseStream<R> {
     }
 }
 
-fn frame_end(bytes: &[u8]) -> Option<(usize, usize)> {
-    for index in 0..bytes.len() {
+fn frame_end_from(bytes: &[u8], start: usize) -> Option<(usize, usize)> {
+    for index in start..bytes.len() {
         if bytes.get(index..index + 2) == Some(b"\n\n") {
             return Some((index, 2));
         }

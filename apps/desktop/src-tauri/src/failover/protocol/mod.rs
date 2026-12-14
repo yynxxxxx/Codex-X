@@ -13,7 +13,7 @@ use crate::error::{CodexxError, Result};
 use base64::Engine;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum UpstreamApi {
@@ -211,8 +211,10 @@ pub(crate) fn prepare(
     if body.get("background").and_then(Value::as_bool) == Some(true) {
         return Err("该上游协议不支持 Responses 后台任务，请关闭 background".into());
     }
-    let mut context = ToolContext::default();
-    context.single_tool = body.get("parallel_tool_calls").and_then(Value::as_bool) == Some(false);
+    let mut context = ToolContext {
+        single_tool: body.get("parallel_tool_calls").and_then(Value::as_bool) == Some(false),
+        ..ToolContext::default()
+    };
     if let Some(tools) = body.get("tools").and_then(Value::as_array) {
         for tool in tools {
             match tool.get("type").and_then(Value::as_str) {
@@ -266,27 +268,68 @@ fn input_messages(
             parts: vec![Part::Text(s.clone())],
         }),
         Some(Value::Array(items)) => {
+            let mut pending_call_ids: HashSet<String> = HashSet::new();
+            let mut deferred_context: Vec<String> = Vec::new();
+            let flush_deferred = |messages: &mut Vec<Message>, deferred: &mut Vec<String>| {
+                for text in deferred.drain(..) {
+                    append_part(messages, "user", Part::Text(text));
+                }
+            };
             for item in items {
                 match item.get("type").and_then(Value::as_str).unwrap_or("message") {
                 "message" => {
+                    flush_deferred(&mut messages, &mut deferred_context);
+                    pending_call_ids.clear();
                     let role = item.get("role").and_then(Value::as_str).unwrap_or("user");
                     if !matches!(role, "system" | "developer" | "user" | "assistant") { return Err(format!("不支持的对话角色：{role}")); }
                     messages.push(Message {id:item.get("id").and_then(Value::as_str).map(str::to_owned),role:role.into(), parts:content_parts(item.get("content").unwrap_or(&Value::Null))?});
                 }
                 "function_call" | "custom_tool_call" => {
+                    if messages.last().is_some_and(|m| m.role == "tool") {
+                        flush_deferred(&mut messages, &mut deferred_context);
+                        pending_call_ids.clear();
+                    }
                     let name = item.get("name").and_then(Value::as_str).ok_or("工具调用缺少名称")?;
                     let custom = item.get("type").and_then(Value::as_str) == Some("custom_tool_call");
                     let arguments = if custom { json!({"input":item.get("input").and_then(Value::as_str).unwrap_or("")}).to_string() }
                         else { item.get("arguments").and_then(Value::as_str).unwrap_or("{}").into() };
                     let id = call_id(item)?;
+                    pending_call_ids.insert(id.clone());
                     let name = context.upstream_name(name, item.get("namespace").and_then(Value::as_str));
                     append_part(&mut messages, "assistant", Part::Call {id, name, arguments});
                 }
                 "function_call_output" | "custom_tool_call_output" => {
-                    let id = call_id(item)?;
-                    append_part(&mut messages, "tool", Part::Result {id, output:item.get("output").cloned().unwrap_or(Value::Null)});
+                    match item.get("call_id") {
+                        Some(raw) if !raw.is_null() => {
+                            let id = call_id(item)?;
+                            append_part(&mut messages, "tool", Part::Result {id: id.clone(), output:item.get("output").cloned().unwrap_or(Value::Null)});
+                            pending_call_ids.remove(&id);
+                            if pending_call_ids.is_empty() {
+                                flush_deferred(&mut messages, &mut deferred_context);
+                            }
+                        }
+                        _ if is_additional_context_output(item) => {
+                            // Codex 桌面端会注入“附加上下文”输出项（goal 目标、内置浏览器标签状态等）：
+                            // 它们不带 call_id，不是工具调用的结果。官方后端将其作为上下文消费；
+                            // 这里降级为用户文本上下文，并在仍有未收齐的并行工具结果时延后追加，
+                            // 避免在 Chat/Anthropic/Gemini 中把文本插入工具结果序列中间导致上游 400。
+                            let text = additional_context_text(item);
+                            if !text.is_empty() {
+                                if !pending_call_ids.is_empty() {
+                                    deferred_context.push(text);
+                                } else {
+                                    append_part(&mut messages, "user", Part::Text(text));
+                                }
+                            }
+                        }
+                        _ => return Err("工具调用或结果缺少 call_id".into()),
+                    }
                 }
                 "reasoning" => {
+                    if messages.last().is_some_and(|m| m.role == "tool") {
+                        flush_deferred(&mut messages, &mut deferred_context);
+                        pending_call_ids.clear();
+                    }
                     if let Some(encoded) = item.get("encrypted_content").and_then(Value::as_str).filter(|s| !s.is_empty()) {
                         let value = decode_thinking(encoded)?;
                         append_part(&mut messages, "assistant", Part::Thinking(value));
@@ -298,6 +341,7 @@ fn input_messages(
                 other => return Err(format!("该上游协议无法转换 Responses 输入项 {other}；请新建会话或使用 Responses 供应商")),
             }
             }
+            flush_deferred(&mut messages, &mut deferred_context);
         }
         None | Some(Value::Null) => {}
         _ => return Err("Responses input 必须是文字或对话数组".into()),
@@ -306,6 +350,54 @@ fn input_messages(
         return Err("转换后的对话为空，请输入对话内容".into());
     }
     Ok(messages)
+}
+
+fn is_additional_context_output(item: &Value) -> bool {
+    item.pointer("/metadata/additional_context_tool_output")
+        .and_then(Value::as_bool)
+        == Some(true)
+        || item
+            .get("name")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty())
+}
+
+fn additional_context_text(item: &Value) -> String {
+    let output = match item.get("output") {
+        Some(Value::String(text)) => text.clone(),
+        Some(Value::Null) | None => String::new(),
+        Some(Value::Array(_)) => match output_parts(item.get("output").unwrap_or(&Value::Null)) {
+            Ok(parts) => {
+                let texts = parts
+                    .iter()
+                    .filter_map(|part| match part {
+                        Part::Text(text) => Some(text.as_str()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                if !texts.trim().is_empty() {
+                    texts
+                } else {
+                    item.get("output").unwrap().to_string()
+                }
+            }
+            Err(_) => item.get("output").unwrap().to_string(),
+        },
+        Some(other) => other.to_string(),
+    };
+    if output.trim().is_empty() {
+        return String::new();
+    }
+    match item
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(name) => format!("[附加上下文 {name}]\n{output}"),
+        None => format!("[附加上下文]\n{output}"),
+    }
 }
 
 fn call_id(item: &Value) -> std::result::Result<String, String> {
@@ -463,7 +555,6 @@ fn chat_request(
             }
             continue;
         }
-        let mut value = json!({"role":if message.role == "developer" {"system"} else {message.role.as_str()},"content":chat_content(&message.parts)?});
         let mut calls = Vec::new();
         let mut thinking = Vec::new();
         for part in &message.parts {
@@ -473,6 +564,14 @@ fn chat_request(
                 _ => {},
             }
         }
+        let mut content = chat_content(&message.parts)?;
+        if message.role == "assistant"
+            && !calls.is_empty()
+            && content.as_array().is_some_and(Vec::is_empty)
+        {
+            content = Value::Null;
+        }
+        let mut value = json!({"role":if message.role == "developer" {"system"} else {message.role.as_str()},"content":content});
         if !calls.is_empty() {
             value["tool_calls"] = json!(calls);
         }
@@ -499,23 +598,31 @@ fn chat_request(
             }
             let existing = last["content"].clone();
             let next = value["content"].clone();
-            if existing.is_string() && next.is_string() {
-                last["content"] =
-                    json!(existing.as_str().unwrap().to_owned() + next.as_str().unwrap());
-            } else {
-                let mut parts = if existing.is_array() {
-                    existing.as_array().unwrap().clone()
-                } else if existing.as_str().is_some_and(|s| !s.is_empty()) {
-                    vec![json!({"type":"text","text":existing})]
+            if existing.is_null() {
+                last["content"] = next;
+            } else if !next.is_null() {
+                if existing.is_string() && next.is_string() {
+                    last["content"] =
+                        json!(existing.as_str().unwrap().to_owned() + next.as_str().unwrap());
                 } else {
-                    vec![]
-                };
-                if next.is_array() {
-                    parts.extend(next.as_array().unwrap().clone())
-                } else if next.as_str().is_some_and(|s| !s.is_empty()) {
-                    parts.push(json!({"type":"text","text":next}));
+                    let mut parts = if existing.is_array() {
+                        existing.as_array().unwrap().clone()
+                    } else if existing.as_str().is_some_and(|s| !s.is_empty()) {
+                        vec![json!({"type":"text","text":existing})]
+                    } else {
+                        vec![]
+                    };
+                    if next.is_array() {
+                        parts.extend(next.as_array().unwrap().clone())
+                    } else if next.as_str().is_some_and(|s| !s.is_empty()) {
+                        parts.push(json!({"type":"text","text":next}));
+                    }
+                    last["content"] = if parts.is_empty() && last.get("tool_calls").is_some() {
+                        Value::Null
+                    } else {
+                        json!(parts)
+                    };
                 }
-                last["content"] = json!(parts);
             }
         } else {
             messages.push(value);
@@ -533,11 +640,11 @@ fn chat_request(
         "response_format",
         "service_tier",
     ] {
-        if let Some(value) = body.get(field) {
+        if let Some(value) = body.get(field).filter(|v| !v.is_null()) {
             result[field] = value.clone();
         }
     }
-    if let Some(max) = body.get("max_output_tokens") {
+    if let Some(max) = body.get("max_output_tokens").filter(|v| !v.is_null()) {
         result["max_tokens"] = max.clone();
     }
     if let Some(effort) = body.pointer("/reasoning/effort") {
@@ -674,11 +781,11 @@ fn anthropic_request(
         result["system"] = json!(system.join("\n\n"));
     }
     for field in ["temperature", "top_p"] {
-        if let Some(value) = body.get(field) {
+        if let Some(value) = body.get(field).filter(|v| !v.is_null()) {
             result[field] = value.clone();
         }
     }
-    if let Some(stop) = body.get("stop") {
+    if let Some(stop) = body.get("stop").filter(|v| !v.is_null()) {
         result["stop_sequences"] = if stop.is_string() {
             json!([stop])
         } else {
@@ -697,15 +804,15 @@ fn anthropic_request(
         };
         let budget = budget.min(max / 2);
         if budget >= 1024 {
-            if body.get("temperature").is_some() || body.get("top_p").is_some() {
+            if body.get("temperature").is_some_and(|v| !v.is_null())
+                || body.get("top_p").is_some_and(|v| !v.is_null())
+            {
                 return Err(
                     "Anthropic thinking 与显式 temperature/top_p 不兼容；请移除采样参数或关闭推理"
                         .into(),
                 );
             }
             result["thinking"] = json!({"type":"enabled","budget_tokens":budget});
-            result.as_object_mut().unwrap().remove("temperature");
-            result.as_object_mut().unwrap().remove("top_p");
         }
     }
     if !context.declarations.is_empty() {
@@ -721,11 +828,13 @@ fn anthropic_request(
                     json!({"type":"tool","name":chat["function"]["name"]})
                 }
             };
-            if matches!(result["tool_choice"]["type"].as_str(), Some("any" | "tool")) {
-                if result.get("thinking").is_some() {
-                    return Err("Anthropic thinking 与强制 tool_choice 不兼容；请使用 auto 工具选择或关闭推理".into());
-                }
-                result.as_object_mut().unwrap().remove("thinking");
+            if matches!(result["tool_choice"]["type"].as_str(), Some("any" | "tool"))
+                && result.get("thinking").is_some()
+            {
+                return Err(
+                    "Anthropic thinking 与强制 tool_choice 不兼容；请使用 auto 工具选择或关闭推理"
+                        .into(),
+                );
             }
         }
         if body.get("parallel_tool_calls").and_then(Value::as_bool) == Some(false) {
@@ -959,7 +1068,7 @@ fn gemini_request(
         ("max_output_tokens", "maxOutputTokens"),
         ("stop", "stopSequences"),
     ] {
-        if let Some(v) = body.get(from) {
+        if let Some(v) = body.get(from).filter(|v| !v.is_null()) {
             generation.insert(
                 to.into(),
                 if from == "stop" && v.is_string() {

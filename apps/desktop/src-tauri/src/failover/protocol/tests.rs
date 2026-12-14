@@ -492,3 +492,140 @@ fn json_stream_fallback_has_empty_added_items_before_deltas() {
         .unwrap();
     assert_eq!(part["part"]["text"], "");
 }
+
+#[test]
+fn request_conversion_preserves_call_id_less_context_outputs_and_orders_parallel_results() {
+    // Codex 桌面端会注入不带 call_id 的“附加上下文”输出项（goal 目标、内置浏览器状态等）。
+    // 这类条目必须降级成文本上下文，而不是让整轮请求以“缺少 call_id”失败；
+    // 且当附加上下文穿插在并行工具结果中间时，必须延后到全部工具结果之后再附加，
+    // 保证 Chat / Anthropic / Gemini 协议块顺序全部合法。
+    let body = json!({"model":"fixture","input":[
+        {"role":"user","content":"inspect this"},
+        {"type":"function_call","call_id":"call-1","name":"read","arguments":"{}"},
+        {"type":"function_call","call_id":"call-2","name":"list","arguments":"{}"},
+        {"type":"function_call_output","call_id":"call-1","output":"file text"},
+        {"type":"function_call_output","name":"goal_objective","namespace":"agent","output":"reach the goal","metadata":{"additional_context_tool_output":true,"client_authored":false}},
+        {"type":"function_call_output","call_id":"call-2","output":"dir text"},
+        {"type":"function_call_output","name":"browser_tabs","output":[{"type":"input_text","text":"tab alpha"}]}
+    ]});
+
+    let chat = request(UpstreamApi::ChatCompletions, body.clone());
+    let messages = chat["messages"].as_array().unwrap();
+    assert_eq!(messages[1]["role"], "assistant");
+    assert!(messages[1]["content"].is_null());
+    assert_eq!(messages[2]["role"], "tool");
+    assert_eq!(messages[2]["tool_call_id"], "call-1");
+    assert_eq!(messages[3]["role"], "tool");
+    assert_eq!(messages[3]["tool_call_id"], "call-2");
+    let last = messages.last().unwrap();
+    assert_eq!(last["role"], "user");
+    let content = last["content"].to_string();
+    assert!(content.contains("goal_objective") && content.contains("reach the goal"), "{content}");
+    assert!(content.contains("browser_tabs") && content.contains("tab alpha"), "{content}");
+
+    let anthropic = request(UpstreamApi::AnthropicMessages, body.clone());
+    let anth_messages = anthropic["messages"].as_array().unwrap();
+    let anth_user = anth_messages.last().unwrap();
+    assert_eq!(anth_user["role"], "user");
+    let blocks = anth_user["content"].as_array().unwrap();
+    assert_eq!(blocks[0]["type"], "tool_result");
+    assert_eq!(blocks[0]["tool_use_id"], "call-1");
+    assert_eq!(blocks[1]["type"], "tool_result");
+    assert_eq!(blocks[1]["tool_use_id"], "call-2");
+    assert_eq!(blocks[2]["type"], "text");
+    assert!(blocks[2]["text"].as_str().unwrap().contains("reach the goal"));
+    assert_eq!(blocks[3]["type"], "text");
+    assert!(blocks[3]["text"].as_str().unwrap().contains("tab alpha"));
+
+    let gemini = request(UpstreamApi::Gemini, body);
+    let gem_parts = gemini["contents"].as_array().unwrap().last().unwrap()["parts"]
+        .as_array()
+        .unwrap();
+    assert!(gem_parts[0].get("functionResponse").is_some());
+    assert!(gem_parts[1].get("functionResponse").is_some());
+    assert!(gem_parts[2]["text"].as_str().unwrap().contains("reach the goal"));
+    assert!(gem_parts[3]["text"].as_str().unwrap().contains("tab alpha"));
+}
+
+#[test]
+fn request_conversion_rejects_malformed_or_unmarked_missing_call_id() {
+    for invalid in [
+        json!({"model":"fixture","input":[{"role":"user","content":"x"},{"type":"function_call_output","call_id":"","name":"goal_objective","output":"y","metadata":{"additional_context_tool_output":true}}]}),
+        json!({"model":"fixture","input":[{"role":"user","content":"x"},{"type":"function_call_output","call_id":7,"name":"goal_objective","output":"y","metadata":{"additional_context_tool_output":true}}]}),
+        json!({"model":"fixture","input":[{"role":"user","content":"x"},{"type":"function_call_output","call_id":{},"name":"goal_objective","output":"y","metadata":{"additional_context_tool_output":true}}]}),
+        json!({"model":"fixture","input":[{"role":"user","content":"x"},{"type":"function_call_output","output":"broken tool output without id or marker"}]}),
+    ] {
+        let bytes = serde_json::to_vec(&invalid).unwrap();
+        assert!(
+            prepare(UpstreamApi::ChatCompletions, &bytes, false).is_err(),
+            "expected invalid call_id payload to fail: {invalid}"
+        );
+    }
+}
+
+#[test]
+fn request_conversion_ignores_explicit_null_optional_parameters() {
+    let body = json!({
+        "model": "fixture",
+        "input": "hello",
+        "temperature": null,
+        "top_p": null,
+        "max_output_tokens": null,
+        "stop": null,
+        "reasoning": {"effort": "high"}
+    });
+    let chat = request(UpstreamApi::ChatCompletions, body.clone());
+    assert!(chat.get("temperature").is_none());
+    assert!(chat.get("top_p").is_none());
+    assert!(chat.get("max_tokens").is_none());
+    assert!(chat.get("stop").is_none());
+
+    let anthropic = request(UpstreamApi::AnthropicMessages, body.clone());
+    assert!(anthropic.get("temperature").is_none());
+    assert!(anthropic.get("top_p").is_none());
+    assert!(anthropic.get("thinking").is_some());
+
+    let gemini = request(UpstreamApi::Gemini, body);
+    assert!(gemini["generationConfig"].get("temperature").is_none());
+    assert!(gemini["generationConfig"].get("topP").is_none());
+    assert!(gemini["generationConfig"].get("maxOutputTokens").is_none());
+}
+
+#[test]
+fn streaming_tool_call_emits_before_completion_and_gemini_tolerates_signature_only_part() {
+    // 1. Chat & Anthropic tool calls must release initial SSE frames as soon as
+    // tool progress arrives, instead of withholding bytes until [DONE] / block_stop.
+    let chat_partial = "data: {\"id\":\"c1\",\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call-1\",\"function\":{\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\"}}]}}]}\n\n";
+    let mut chat_stream = ResponseStream::new(
+        io::Cursor::new(chat_partial),
+        UpstreamApi::ChatCompletions,
+        ToolContext::default(),
+        "fixture".into(),
+    );
+    let mut first = [0u8; 4096];
+    let n = chat_stream.read(&mut first).unwrap();
+    assert!(n > 0);
+    let first_text = String::from_utf8_lossy(&first[..n]);
+    assert!(first_text.contains("response.created"), "{first_text}");
+
+    let anth_partial = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"claude\",\"usage\":{}}}\n\nevent: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"call-2\",\"name\":\"read\",\"input\":{}}}\n\n";
+    let mut anth_stream = ResponseStream::new(
+        io::Cursor::new(anth_partial),
+        UpstreamApi::AnthropicMessages,
+        ToolContext::default(),
+        "fixture".into(),
+    );
+    let n = anth_stream.read(&mut first).unwrap();
+    assert!(n > 0);
+    let first_text = String::from_utf8_lossy(&first[..n]);
+    assert!(first_text.contains("response.created"), "{first_text}");
+
+    // 2. Gemini streams may carry standalone thoughtSignature parts without text/functionCall.
+    let gem_input = concat!(
+        "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"ok\"}]}}]}\n\n",
+        "data: {\"candidates\":[{\"content\":{\"parts\":[{\"thoughtSignature\":\"sig-tail\"}]},\"finishReason\":\"STOP\"}]}\n\n"
+    );
+    let gem_output = streamed(UpstreamApi::Gemini, gem_input, ToolContext::default());
+    let gem_events = events(&gem_output);
+    assert_eq!(gem_events.last().unwrap()["type"], "response.completed");
+}

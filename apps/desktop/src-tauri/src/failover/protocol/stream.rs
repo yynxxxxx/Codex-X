@@ -28,6 +28,7 @@ struct Item {
     call_id: String,
     name: String,
     arguments: String,
+    signature: String,
     source: Value,
     added: bool,
     done: bool,
@@ -115,6 +116,7 @@ impl State {
             call_id: format!("call_{}_{}", self.id, index),
             name: String::new(),
             arguments: String::new(),
+            signature: String::new(),
             source: json!({}),
             added: false,
             done: false,
@@ -214,7 +216,14 @@ impl State {
             Kind::Text => text_item(&item.id, &item.text),
             Kind::Reasoning => {
                 let state = if self.api == UpstreamApi::AnthropicMessages {
-                    Some(json!({"protocol":"anthropic","block":item.source}))
+                    let mut block = item.source.clone();
+                    if block.get("type").and_then(Value::as_str) == Some("thinking") {
+                        block["thinking"] = json!(item.text);
+                    }
+                    if !item.signature.is_empty() {
+                        block["signature"] = json!(item.signature);
+                    }
+                    Some(json!({"protocol":"anthropic","block":block}))
                 } else if self.api == UpstreamApi::Gemini {
                     let mut part = item.source.clone();
                     part["text"] = json!(item.text);
@@ -328,6 +337,7 @@ impl State {
                 call_id: String::new(),
                 name: String::new(),
                 arguments: String::new(),
+                signature: String::new(),
                 source: Value::Null,
                 added: true,
                 done: true,
@@ -447,6 +457,7 @@ impl State {
             return Err(format!("上游拒绝了本次回答：{refusal}"));
         }
         if let Some(calls) = delta.get("tool_calls").and_then(Value::as_array) {
+            let mut saw_tool_progress = false;
             for (fallback, call) in calls.iter().enumerate() {
                 let n = call
                     .get("index")
@@ -463,20 +474,41 @@ impl State {
                 }
                 if let Some(name) = call.pointer("/function/name").and_then(Value::as_str) {
                     item.name.push_str(name);
+                    if !name.is_empty() {
+                        saw_tool_progress = true;
+                    }
                 }
                 if let Some(args) = call.pointer("/function/arguments").and_then(Value::as_str) {
                     item.arguments.push_str(args);
+                    if !args.is_empty() {
+                        saw_tool_progress = true;
+                    }
                 }
+            }
+            if saw_tool_progress {
+                self.substantive = true;
+                self.begin(output);
             }
         }
         if let Some(call) = delta.get("function_call") {
             let index = self.item("chat-tool-legacy".into(), Kind::Tool);
+            let mut saw_tool_progress = false;
             let item = &mut self.items[index];
             if let Some(name) = call.get("name").and_then(Value::as_str) {
                 item.name.push_str(name);
+                if !name.is_empty() {
+                    saw_tool_progress = true;
+                }
             }
             if let Some(args) = call.get("arguments").and_then(Value::as_str) {
                 item.arguments.push_str(args);
+                if !args.is_empty() {
+                    saw_tool_progress = true;
+                }
+            }
+            if saw_tool_progress {
+                self.substantive = true;
+                self.begin(output);
             }
         }
         if let Some(reason) = choice.get("finish_reason").and_then(Value::as_str) {
@@ -520,6 +552,9 @@ impl State {
                 };
                 let index = self.item(format!("anth-{n}"), kind);
                 self.items[index].source = block.clone();
+                if let Some(signature) = block.get("signature").and_then(Value::as_str) {
+                    self.items[index].signature = signature.into();
+                }
                 if kind == Kind::Tool {
                     self.items[index].call_id = block
                         .get("id")
@@ -538,6 +573,8 @@ impl State {
                     {
                         self.items[index].arguments = block["input"].to_string();
                     }
+                    self.substantive = true;
+                    self.begin(output);
                 } else {
                     let text = block
                         .get(if kind == Kind::Text {
@@ -571,13 +608,6 @@ impl State {
                             .and_then(Value::as_str)
                             .unwrap_or("");
                         self.text(index, text, output)?;
-                        let key = if self.items[index].kind == Kind::Text {
-                            "text"
-                        } else {
-                            "thinking"
-                        };
-                        let text = self.items[index].text.clone();
-                        self.items[index].source[key] = json!(text);
                     }
                     Some("input_json_delta") => {
                         self.items[index].arguments.push_str(
@@ -586,16 +616,15 @@ impl State {
                                 .and_then(Value::as_str)
                                 .unwrap_or(""),
                         );
+                        self.substantive = true;
+                        self.begin(output);
                     }
                     Some("signature_delta") => {
-                        let old = self.items[index]
-                            .source
-                            .get("signature")
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .to_owned();
-                        self.items[index].source["signature"] = json!(
-                            old + delta.get("signature").and_then(Value::as_str).unwrap_or("")
+                        self.items[index].signature.push_str(
+                            delta
+                                .get("signature")
+                                .and_then(Value::as_str)
+                                .unwrap_or(""),
                         );
                     }
                     _ => return Err("无法转换 Anthropic SSE delta 类型".into()),
@@ -712,7 +741,7 @@ impl State {
                     if !self.context.single_tool {
                         self.finish_item(index, output)?;
                     }
-                } else {
+                } else if part.get("thoughtSignature").is_none() {
                     return Err("Gemini 流返回了无法转换的多模态输出".into());
                 }
             }
@@ -729,6 +758,8 @@ pub(crate) struct ResponseStream<R: Read> {
     upstream: R,
     state: State,
     input: Vec<u8>,
+    input_offset: usize,
+    scan_offset: usize,
     pending: Vec<u8>,
     offset: usize,
     eof: bool,
@@ -743,6 +774,8 @@ impl<R: Read> ResponseStream<R> {
             upstream,
             state: State::new(api, context, model),
             input: Vec::new(),
+            input_offset: 0,
+            scan_offset: 0,
             pending: Vec::new(),
             offset: 0,
             eof: false,
@@ -807,8 +840,8 @@ impl<R: Read> ResponseStream<R> {
         self.state.chunk(&value, &mut self.pending)
     }
     fn json(&mut self) -> std::result::Result<(), String> {
-        let value: Value =
-            serde_json::from_slice(&self.input).map_err(|_| "上游未返回有效的 JSON 或 SSE")?;
+        let value: Value = serde_json::from_slice(&self.input[self.input_offset..])
+            .map_err(|_| "上游未返回有效的 JSON 或 SSE")?;
         let response = convert_response(
             self.state.api,
             &value,
@@ -949,7 +982,10 @@ impl<R: Read> Read for ResponseStream<R> {
                 let result = if self.json_mode == Some(true) {
                     self.json()
                 } else {
-                    let tail = std::mem::take(&mut self.input);
+                    let tail = self.input[self.input_offset..].to_vec();
+                    self.input.clear();
+                    self.input_offset = 0;
+                    self.scan_offset = 0;
                     if !tail.iter().all(u8::is_ascii_whitespace) {
                         self.block(&tail)
                     } else {
@@ -966,13 +1002,12 @@ impl<R: Read> Read for ResponseStream<R> {
                 continue;
             }
             self.input.extend_from_slice(&buffer[..count]);
-            if self.input.len() > MAX_FRAME {
+            if self.input.len() - self.input_offset > MAX_FRAME {
                 self.failure("上游 SSE 单个事件超过 64 MiB".into())?;
                 continue;
             }
             if self.json_mode.is_none() {
-                if let Some(first) = self
-                    .input
+                if let Some(first) = self.input[self.input_offset..]
                     .iter()
                     .copied()
                     .find(|b| !b.is_ascii_whitespace())
@@ -983,20 +1018,35 @@ impl<R: Read> Read for ResponseStream<R> {
             if self.json_mode == Some(true) {
                 continue;
             }
-            while let Some((end, skip)) = frame_end(&self.input) {
-                let bytes = self.input[..end].to_vec();
-                self.input.drain(..end + skip);
+            loop {
+                let start = self.scan_offset.max(self.input_offset);
+                let Some((end, skip)) = frame_end_from(&self.input, start) else {
+                    self.scan_offset = self.input.len().saturating_sub(3).max(self.input_offset);
+                    break;
+                };
+                let bytes = self.input[self.input_offset..end].to_vec();
+                self.input_offset = end + skip;
+                self.scan_offset = self.input_offset;
                 if let Err(error) = self.block(&bytes) {
                     self.failure(error)?;
                     break;
                 }
             }
+            if self.input_offset == self.input.len() {
+                self.input.clear();
+                self.input_offset = 0;
+                self.scan_offset = 0;
+            } else if self.input_offset >= 64 * 1024 {
+                self.input.drain(..self.input_offset);
+                self.scan_offset = self.scan_offset.saturating_sub(self.input_offset);
+                self.input_offset = 0;
+            }
         }
     }
 }
 
-fn frame_end(bytes: &[u8]) -> Option<(usize, usize)> {
-    for index in 0..bytes.len() {
+fn frame_end_from(bytes: &[u8], start: usize) -> Option<(usize, usize)> {
+    for index in start..bytes.len() {
         if bytes.get(index..index + 2) == Some(b"\n\n") {
             return Some((index, 2));
         }
