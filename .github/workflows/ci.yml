@@ -97,7 +97,7 @@ jobs:
           cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets --locked
 
       - name: Run Rust unit tests
-        run: cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --lib --locked -- --test-threads=1
+        run: cargo test --release --manifest-path apps/desktop/src-tauri/Cargo.toml --lib --locked -- --test-threads=1
 
   windows-compile-and-scripts:
     name: Windows Checks

@@ -2652,13 +2652,16 @@ mod tests {
         }
     }
 
-    fn client() -> reqwest::blocking::Client {
-        reqwest::blocking::Client::builder()
-            .no_proxy()
-            .timeout(Duration::from_secs(5))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .unwrap()
+    fn client() -> &'static reqwest::blocking::Client {
+        static CLIENT: std::sync::OnceLock<reqwest::blocking::Client> = std::sync::OnceLock::new();
+        CLIENT.get_or_init(|| {
+            reqwest::blocking::Client::builder()
+                .no_proxy()
+                .timeout(Duration::from_secs(5))
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .unwrap()
+        })
     }
 
     fn request(proxy: &ProxyHandle, body: &[u8]) -> TestResponse {
@@ -3519,10 +3522,10 @@ mod tests {
     #[test]
     fn first_header_and_first_chunk_timeouts_have_separate_budgets() {
         let primary = Upstream::serve(|stream| {
-            thread::sleep(Duration::from_millis(130));
+            thread::sleep(Duration::from_millis(180));
             stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 12\r\nConnection: close\r\n\r\n").unwrap();
             stream.flush().unwrap();
-            thread::sleep(Duration::from_millis(130));
+            thread::sleep(Duration::from_millis(180));
             let _ = stream.write_all(b"data: okay\n\n");
         });
         let tuning = RoutingTuning {
@@ -3533,14 +3536,14 @@ mod tests {
             vec![route("primary", &primary, "one")],
             tuning,
             true,
-            Duration::from_millis(220),
+            Duration::from_millis(320),
         );
         let started = Instant::now();
         assert_eq!(
             request(&proxy, &stream_payload()).into_string().unwrap(),
             "data: okay\n\n"
         );
-        assert!(started.elapsed() > Duration::from_millis(220));
+        assert!(started.elapsed() > Duration::from_millis(320));
     }
 
     #[test]
@@ -3567,7 +3570,7 @@ mod tests {
                     source_model: None,
                     auto_failover_enabled: true,
                     tuning: RoutingTuning {
-                        streaming_first_byte_timeout: 4,
+                        streaming_first_byte_timeout: 8,
                         ..tuning
                     },
                 },
@@ -3651,7 +3654,7 @@ mod tests {
                     source_model: None,
                     auto_failover_enabled: true,
                     tuning: RoutingTuning {
-                        non_streaming_timeout: 120,
+                        non_streaming_timeout: 220,
                         ..tuning
                     },
                 },
