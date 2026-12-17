@@ -8,7 +8,7 @@ import {
   validateProviderHeaders,
 } from "../providerHeaders";
 import type { ProviderHeader, ProviderHeaderSource } from "../providerHeaders";
-import { applyProviderHeaderPreset, PROVIDER_HEADER_PRESETS, providerHeaderValuePlaceholder } from "../providerHeaderPresets";
+import { applyProviderHeaderPreset, PROVIDER_HEADER_NATIVE_PRESET, PROVIDER_HEADER_PRESETS, providerHeaderValuePlaceholder } from "../providerHeaderPresets";
 import "../styles/provider-headers.css";
 
 export function ProviderHeadersEditor({ lang, rows, disabled = false, onChange }: {
@@ -20,14 +20,14 @@ export function ProviderHeadersEditor({ lang, rows, disabled = false, onChange }
   const id = useId();
   const copy = lang === "zh" ? {
     title: "自定义请求头 Headers", optional: "可选", hint: "按供应商要求设置 User-Agent（客户端标识）或其他附加请求头；不填写时使用默认设置。",
-    presets: "User-Agent 预设", presetHint: "预设只设置 User-Agent，其他请求头保留；已有 User-Agent 会更新为所选固定值。预设是否适用以供应商要求为准。",
+    presets: "User-Agent 预设", presetHint: "预设只设置 User-Agent，其他请求头保留；已有 User-Agent 会更新为所选固定值。选“原生默认”会移除已配置的 User-Agent，恢复程序原生请求头。预设是否适用以供应商要求为准。",
     envHint: "环境变量模式只保存变量名；直连由 Codex 读取，路由由 Codex-X 读取，请在启动对应应用前设置。",
     add: "添加 Header", empty: "尚未配置自定义 Headers", name: "名称", value: "值", source: "值来源", literal: "固定值", env: "环境变量", remove: "删除 Header",
     placeholder: "例如 User-Agent", envPlaceholder: "例如 PROVIDER_HEADER_VALUE", fix: "请先修正标红的 Headers，再保存供应商。",
     row: (index: number) => `第 ${index + 1} 行`,
   } : {
     title: "Custom headers", optional: "Optional", hint: "Set User-Agent (client identification) or other HTTP headers required by your provider. Leave them empty to keep the defaults.",
-    presets: "User-Agent presets", presetHint: "Presets set only User-Agent and keep other headers. An existing User-Agent becomes the selected literal value. Check your provider requirements before choosing one.",
+    presets: "User-Agent presets", presetHint: "Presets set only User-Agent and keep other headers. An existing User-Agent becomes the selected literal value. Choose \"Native default\" to remove the configured User-Agent and restore the program's native header. Check your provider requirements before choosing one.",
     envHint: "Environment mode saves only the variable name. Set it before launching Codex for direct requests, or Codex-X for routed requests.",
     add: "Add header", empty: "No custom headers configured", name: "Name", value: "Value", source: "Value source", literal: "Literal value", env: "Environment variable", remove: "Remove header",
     placeholder: "e.g. User-Agent", envPlaceholder: "e.g. PROVIDER_HEADER_VALUE", fix: "Correct the highlighted headers before saving this provider.",
@@ -43,7 +43,7 @@ export function ProviderHeadersEditor({ lang, rows, disabled = false, onChange }
       <div><strong id={`${id}-title`}>{copy.title}<span>{copy.optional}</span></strong><p>{copy.hint}</p></div>
       <div className="cx-provider-headers-actions">
         <Select className="cx-provider-headers-presets" size="md" aria-label={copy.presets} aria-describedby={`${id}-preset-hint`} value="" placeholder={copy.presets} disabled={disabled}
-          options={PROVIDER_HEADER_PRESETS.map((preset) => ({ value: preset.id, label: preset.label[lang], description: preset.value }))}
+          options={[{ value: PROVIDER_HEADER_NATIVE_PRESET.id, label: PROVIDER_HEADER_NATIVE_PRESET.label[lang], description: PROVIDER_HEADER_NATIVE_PRESET.description[lang] }, ...PROVIDER_HEADER_PRESETS.map((preset) => ({ value: preset.id, label: preset.label[lang], description: preset.value }))]}
           onValueChange={(selected) => {
             if (!disabled && selected) onChange(applyProviderHeaderPreset(rows, selected));
           }} />
