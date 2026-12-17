@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createProviderHeadersControl } from "../src/providerHeadersControl.ts";
 import { normalizeProviderHeaders, validateProviderHeaders } from "../src/providerHeaders.ts";
+import { applyProviderHeaderPreset, PROVIDER_HEADER_NATIVE_PRESET } from "../src/providerHeaderPresets.ts";
 
 const row = (name = "X-Title", value = "Fixture", source = "static") => ({ name, value, source });
 function deferred() {
@@ -148,5 +149,21 @@ test("IPC failures expose only a generic operation marker and can be retried", a
   f.writes[1].resolve("retry-success");
   await writeRetry;
   assert.deepEqual(f.published, ["retry-success"]);
+  assert.equal(f.latestState().valid, true);
+});
+
+test("selecting native default removes only the UA row and keeps static and environment headers", async () => {
+  const f = fixture();
+  const rows = [
+    row("Authorization", "  Bearer fixture-token  "),
+    row("User-Agent", "claude-cli/2.1.161 (external, cli)"),
+    row("X-Project", "PROJECT_ENV", "env"),
+    row("X-Title", "App"),
+  ];
+  const writing = f.control.changeRows(applyProviderHeaderPreset(rows, PROVIDER_HEADER_NATIVE_PRESET.id));
+  assert.deepEqual(f.writes[0].headers, [rows[0], rows[2], rows[3]]);
+  f.writes[0].resolve("patched-native-default");
+  await writing;
+  assert.deepEqual(f.published, ["patched-native-default"]);
   assert.equal(f.latestState().valid, true);
 });

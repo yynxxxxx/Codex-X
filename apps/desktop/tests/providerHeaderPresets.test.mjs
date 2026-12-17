@@ -102,6 +102,17 @@ test("literal placeholders explain each header's purpose without a generic Codex
   }
 });
 
+test("native default preset exposes its bilingual label and description", () => {
+  assert.deepEqual(PROVIDER_HEADER_NATIVE_PRESET, {
+    id: "native_default",
+    label: { zh: "原生默认（不覆盖）", en: "Native default (no override)" },
+    description: {
+      zh: "移除自定义 User-Agent，使用程序原生请求头",
+      en: "Remove the custom User-Agent and use the program's native header",
+    },
+  });
+});
+
 test("native default removes static and environment UA rows, including duplicates and case variants", () => {
   const original = [
     row("Authorization", "  Bearer fixture-token  "),
