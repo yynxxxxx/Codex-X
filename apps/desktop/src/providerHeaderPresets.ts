@@ -17,8 +17,21 @@ export const PROVIDER_HEADER_PRESETS = [
 
 export type ProviderHeaderPresetId = typeof PROVIDER_HEADER_PRESETS[number]["id"];
 
+/** Restores the program's native User-Agent by removing every custom UA row. */
+export const PROVIDER_HEADER_NATIVE_PRESET = {
+  id: "native_default",
+  label: { zh: "原生默认（不覆盖）", en: "Native default (no override)" },
+  description: {
+    zh: "移除自定义 User-Agent，使用程序原生请求头",
+    en: "Remove the custom User-Agent and use the program's native header",
+  },
+} as const;
+
 /** Unknown IDs are a no-op. A preset changes one UA row and preserves drafts. */
 export function applyProviderHeaderPreset(rows: readonly ProviderHeader[], id: string): ProviderHeader[] {
+  if (id === PROVIDER_HEADER_NATIVE_PRESET.id) {
+    return rows.filter((row) => row.name.trim().toLowerCase() !== "user-agent");
+  }
   const preset = PROVIDER_HEADER_PRESETS.find((entry) => entry.id === id);
   if (!preset) return [...rows];
 
