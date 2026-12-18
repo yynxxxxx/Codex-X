@@ -4,9 +4,19 @@ on:
   pull_request:
     branches:
       - main
+    paths-ignore:
+      - "docs/**"
+      - "README*.md"
+      - "CHANGELOG.md"
+      - "LICENSE"
   push:
     branches:
       - main
+    paths-ignore:
+      - "docs/**"
+      - "README*.md"
+      - "CHANGELOG.md"
+      - "LICENSE"
   workflow_dispatch:
 
 permissions:

@@ -3522,10 +3522,10 @@ mod tests {
     #[test]
     fn first_header_and_first_chunk_timeouts_have_separate_budgets() {
         let primary = Upstream::serve(|stream| {
-            thread::sleep(Duration::from_millis(180));
+            thread::sleep(Duration::from_millis(500));
             stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 12\r\nConnection: close\r\n\r\n").unwrap();
             stream.flush().unwrap();
-            thread::sleep(Duration::from_millis(180));
+            thread::sleep(Duration::from_millis(500));
             let _ = stream.write_all(b"data: okay\n\n");
         });
         let tuning = RoutingTuning {
@@ -3536,14 +3536,14 @@ mod tests {
             vec![route("primary", &primary, "one")],
             tuning,
             true,
-            Duration::from_millis(320),
+            Duration::from_millis(850),
         );
         let started = Instant::now();
         assert_eq!(
             request(&proxy, &stream_payload()).into_string().unwrap(),
             "data: okay\n\n"
         );
-        assert!(started.elapsed() > Duration::from_millis(320));
+        assert!(started.elapsed() > Duration::from_millis(850));
     }
 
     #[test]
