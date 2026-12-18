@@ -188,13 +188,14 @@ These screenshots show Codex-X v0.3.35 with the Atlas Studio demo workspace. Sel
 
 ## Community
 
-Scan either code with QQ to join an AI technology discussion group.
+Scan any code with QQ to join an AI technology discussion group.
 
 <div align="center">
   <table>
     <tr>
-      <td align="center"><b>QQ discussion group 1</b><br /><a href="docs/community/qq-group-1.png"><img src="docs/community/qq-group-1.png" alt="QQ discussion group 1 QR code" width="240" /></a></td>
-      <td align="center"><b>QQ discussion group 2</b><br /><a href="docs/community/qq-group-2.png"><img src="docs/community/qq-group-2.png" alt="QQ discussion group 2 QR code" width="240" /></a></td>
+      <td align="center" valign="top"><b>QQ discussion group 1</b><br /><a href="docs/community/qq-group-1.png"><img src="docs/community/qq-group-1.png" alt="QQ discussion group 1 QR code" width="220" /></a></td>
+      <td align="center" valign="top"><b>QQ discussion group 2</b><br /><a href="docs/community/qq-group-2.png"><img src="docs/community/qq-group-2.png" alt="QQ discussion group 2 QR code" width="220" /></a></td>
+      <td align="center" valign="top"><b>QQ discussion group 3</b><br /><a href="docs/community/qq-group-3.png"><img src="docs/community/qq-group-3.png" alt="QQ discussion group 3 QR code" width="220" /></a></td>
     </tr>
   </table>
 </div>
