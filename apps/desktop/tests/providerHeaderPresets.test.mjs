@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  PROVIDER_HEADER_NATIVE_PRESET,
   PROVIDER_HEADER_PRESETS,
   applyProviderHeaderPreset,
   providerHeaderValuePlaceholder,
@@ -99,4 +100,42 @@ test("literal placeholders explain each header's purpose without a generic Codex
     assert.equal(providerHeaderValuePlaceholder("X-GOOG-API-KEY", lang), hints[4]);
     assert.equal(providerHeaderValuePlaceholder(" user-agent ", lang), hints[0]);
   }
+});
+
+test("native default preset exposes its bilingual label and description", () => {
+  assert.deepEqual(PROVIDER_HEADER_NATIVE_PRESET, {
+    id: "native_default",
+    label: { zh: "原生默认（不覆盖）", en: "Native default (no override)" },
+    description: {
+      zh: "移除自定义 User-Agent，使用程序原生请求头",
+      en: "Remove the custom User-Agent and use the program's native header",
+    },
+  });
+});
+
+test("native default removes static and environment UA rows, including duplicates and case variants", () => {
+  const original = [
+    row("Authorization", "  Bearer fixture-token  "),
+    row("User-Agent", "claude-cli/2.1.161 (external, cli)"),
+    row(" uSeR-aGeNt ", "PROVIDER_UA", "env"),
+    row("", "unfinished draft"),
+    row("X-Title", "App"),
+  ];
+  const selected = applyProviderHeaderPreset(original, PROVIDER_HEADER_NATIVE_PRESET.id);
+  assert.deepEqual(selected, [original[0], original[3], original[4]]);
+  assert.equal(selected[0], original[0]);
+  assert.equal(selected[1], original[3]);
+  assert.equal(selected[2], original[4]);
+  assert.equal(validateProviderHeaders(selected.filter((entry) => entry.name.trim())).valid, true);
+});
+
+test("native default is a no-op without a UA and undoes a previously applied preset", () => {
+  const original = [row("X-Title", "App"), row("", "")];
+  const unchanged = applyProviderHeaderPreset(original, PROVIDER_HEADER_NATIVE_PRESET.id);
+  assert.deepEqual(unchanged, original);
+  assert.equal(unchanged[0], original[0]);
+  assert.equal(unchanged[1], original[1]);
+  assert.deepEqual(applyProviderHeaderPreset([], PROVIDER_HEADER_NATIVE_PRESET.id), []);
+  const configured = applyProviderHeaderPreset([], "claude_code");
+  assert.deepEqual(applyProviderHeaderPreset(configured, PROVIDER_HEADER_NATIVE_PRESET.id), []);
 });

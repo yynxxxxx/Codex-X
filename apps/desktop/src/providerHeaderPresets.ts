@@ -15,10 +15,32 @@ export const PROVIDER_HEADER_PRESETS = [
   },
 ] as const;
 
-export type ProviderHeaderPresetId = typeof PROVIDER_HEADER_PRESETS[number]["id"];
+export type ProviderHeaderPresetId =
+  | typeof PROVIDER_HEADER_PRESETS[number]["id"]
+  | typeof PROVIDER_HEADER_NATIVE_PRESET.id;
 
-/** Unknown IDs are a no-op. A preset changes one UA row and preserves drafts. */
+/**
+ * Removes every custom UA row so no provider-level User-Agent override
+ * remains; the effective UA then comes from the existing request path
+ * (Codex itself, or the routing layer's own UA when routed).
+ */
+export const PROVIDER_HEADER_NATIVE_PRESET = {
+  id: "native_default",
+  label: { zh: "原生默认（不覆盖）", en: "Native default (no override)" },
+  description: {
+    zh: "移除自定义 User-Agent，使用程序原生请求头",
+    en: "Remove the custom User-Agent and use the program's native header",
+  },
+} as const;
+
+/**
+ * Unknown IDs are a no-op. A literal preset sets one UA row;
+ * native_default removes all UA rows. Other rows and drafts are preserved.
+ */
 export function applyProviderHeaderPreset(rows: readonly ProviderHeader[], id: string): ProviderHeader[] {
+  if (id === PROVIDER_HEADER_NATIVE_PRESET.id) {
+    return rows.filter((row) => row.name.trim().toLowerCase() !== "user-agent");
+  }
   const preset = PROVIDER_HEADER_PRESETS.find((entry) => entry.id === id);
   if (!preset) return [...rows];
 

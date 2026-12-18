@@ -222,7 +222,7 @@ for (const lang of ["zh", "en"]) {
     assert.equal(preset.props.value, "", "the preset is an explicit action, not an automatically selected header");
     assert.equal(preset.props.placeholder, zh ? "User-Agent 预设" : "User-Agent presets");
     assert.ok(preset.tag.includes(preset.props.placeholder));
-    assert.deepEqual(preset.props.options.map(option => option.value), ["claude_code", "kilo_code"]);
+    assert.deepEqual(preset.props.options.map(option => option.value), ["native_default", "claude_code", "kilo_code"]);
     assert.ok(preset.props.options.some(option => option.description === "claude-cli/2.1.161 (external, cli)"));
     assert.ok(preset.props.options.some(option => option.description === "Kilo-Code/1.0"));
     assert.equal(elements(empty, "input").length, 0, "mounting must not create headers from presets");
