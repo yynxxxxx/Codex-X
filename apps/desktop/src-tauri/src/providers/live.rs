@@ -529,6 +529,39 @@ where
     })
 }
 
+fn provider_table_declares_own_auth(table: &toml_edit::Table) -> bool {
+    // Only a usable credential source counts, mirroring the env_key check:
+    // an empty `auth` table (or blank command) and a credential header with
+    // an empty value declare nothing, so they must not block the legacy
+    // auth.json migration.
+    if table
+        .get("env_key")
+        .and_then(Item::as_str)
+        .is_some_and(|name| !name.trim().is_empty())
+        || table
+            .get("auth")
+            .and_then(Item::as_table_like)
+            .and_then(|auth| auth.get("command"))
+            .and_then(Item::as_str)
+            .is_some_and(|command| !command.trim().is_empty())
+    {
+        return true;
+    }
+    ["http_headers", "env_http_headers"].iter().any(|field| {
+        table
+            .get(field)
+            .and_then(Item::as_table_like)
+            .is_some_and(|headers| {
+                headers.iter().any(|(name, value)| {
+                    matches!(
+                        name.to_ascii_lowercase().as_str(),
+                        "authorization" | "x-api-key" | "x-goog-api-key"
+                    ) && value.as_str().is_some_and(|value| !value.trim().is_empty())
+                })
+            })
+    })
+}
+
 pub(crate) fn detected_live_custom_provider(codex_dir: &Path) -> Result<Option<SavedProvider>> {
     let cfg = config_path(codex_dir);
     let text = read_to_string_if_exists(&cfg)?;
@@ -564,8 +597,13 @@ pub(crate) fn detected_live_custom_provider(codex_dir: &Path) -> Result<Option<S
     // Older switchers stored a third-party key in auth.json. Read it only after
     // this document has been proven to be a third-party route; it is used for
     // matching/migration and is never promoted to an official auth snapshot.
+    // A route that declares its own credential source (env_key, an auth
+    // command, or a credential header) must not adopt that fallback: the
+    // stale key would be persisted beside the declared source and strip it
+    // on the next activation.
     let api_key = match experimental_bearer_token_from_doc(&doc, Some(&provider_id)) {
         Some(api_key) => Some(api_key),
+        None if provider_table_declares_own_auth(provider_table) => None,
         None => live_auth_api_key(codex_dir)?,
     };
     let provider_name = section
@@ -3003,6 +3041,257 @@ command = "docs-server"
             doc["model_providers"]["custom"]["env_key"].as_str(),
             Some("CODEXX_FIXTURE_ENV_KEY")
         );
+    }
+
+    #[test]
+    fn detected_provider_with_own_auth_does_not_adopt_stale_auth_json_key() {
+        // A live route that declares its own credential source must not pick
+        // up whatever key an earlier route left in auth.json. Adopting it
+        // would persist the stale key beside env_key/auth/headers, and the
+        // next activation would then strip the declared source in favour of
+        // that stale key.
+        for (label, auth_line) in [
+            ("env-key", "env_key = 'CODEXX_FIXTURE_ENV_KEY'\n"),
+            (
+                "auth-command",
+                "auth = { command = 'fixture-never-executed' }\n",
+            ),
+            (
+                "env-authorization",
+                "env_http_headers = { Authorization = 'FIXTURE_AUTH_HEADER' }\n",
+            ),
+            (
+                "static-api-key-header",
+                "http_headers = { 'X-Api-Key' = 'fixture-header-key' }\n",
+            ),
+            (
+                "static-goog-api-key-header",
+                "http_headers = { 'x-goog-api-key' = 'fixture-header-key' }\n",
+            ),
+        ] {
+            let dir = active_provider_test_dir(&format!("detected-own-auth-{label}"), 60_012);
+            let config = format!(
+                "model_provider = 'custom'\nmodel = 'fixture-model'\n\n[model_providers.custom]\nname = 'Environment fixture'\nbase_url = 'https://detected-own-auth.example.test/v1'\nwire_api = 'responses'\nrequires_openai_auth = false\n{auth_line}"
+            );
+            write_text(&config_path(&dir), &config).unwrap();
+            write_json(
+                &auth_path(&dir),
+                &json!({ "OPENAI_API_KEY": "stale-auth-json-key" }),
+            )
+            .unwrap();
+
+            let detected = detected_live_custom_provider(&dir).unwrap().unwrap();
+            assert!(
+                detected.api_key.is_none(),
+                "{label}: stale auth.json key must not be adopted"
+            );
+            assert!(
+                detected
+                    .toml_config
+                    .as_deref()
+                    .is_some_and(|text| text.contains(auth_line.trim())),
+                "{label}: declared credential source must survive detection"
+            );
+            fs::remove_dir_all(dir).unwrap();
+        }
+
+        // Blank declarations are not a credential source either: an empty
+        // or whitespace-only env_key, an auth table without a usable
+        // command, and credential headers with empty values must not block
+        // the legacy auth.json migration.
+        for (label, auth_line) in [
+            ("empty-env-key", "env_key = ''\n"),
+            ("blank-env-key", "env_key = '   '\n"),
+            ("empty-auth-table", "auth = {}\n"),
+            ("empty-auth-command", "auth = { command = '' }\n"),
+            ("blank-auth-command", "auth = { command = '  ' }\n"),
+            (
+                "empty-static-api-key-header",
+                "http_headers = { 'X-Api-Key' = '' }\n",
+            ),
+            (
+                "blank-static-goog-api-key-header",
+                "http_headers = { 'x-goog-api-key' = '  ' }\n",
+            ),
+            // Empty env_http_headers values never reach detection: header
+            // validation rejects them as invalid environment variable
+            // names. Their blank handling is covered directly below.
+        ] {
+            let dir = active_provider_test_dir(&format!("detected-blank-auth-{label}"), 60_012);
+            let config = format!(
+                "model_provider = 'custom'\nmodel = 'fixture-model'\n\n[model_providers.custom]\nname = 'Legacy fixture'\nbase_url = 'https://detected-blank-auth.example.test/v1'\nwire_api = 'responses'\nrequires_openai_auth = false\n{auth_line}"
+            );
+            write_text(&config_path(&dir), &config).unwrap();
+            write_json(
+                &auth_path(&dir),
+                &json!({ "OPENAI_API_KEY": "legacy-auth-json-key" }),
+            )
+            .unwrap();
+
+            let detected = detected_live_custom_provider(&dir).unwrap().unwrap();
+            assert_eq!(
+                detected.api_key.as_deref(),
+                Some("legacy-auth-json-key"),
+                "{label}: blank declaration must keep legacy migration"
+            );
+            fs::remove_dir_all(dir).unwrap();
+        }
+
+        // Legacy routes without their own credential source still migrate
+        // the key older switchers stored in auth.json.
+        let dir = active_provider_test_dir("detected-legacy-auth", 60_013);
+        write_text(
+            &config_path(&dir),
+            "model_provider = 'custom'\nmodel = 'fixture-model'\n\n[model_providers.custom]\nname = 'Legacy fixture'\nbase_url = 'https://detected-legacy.example.test/v1'\nwire_api = 'responses'\nrequires_openai_auth = false\n",
+        )
+        .unwrap();
+        write_json(
+            &auth_path(&dir),
+            &json!({ "OPENAI_API_KEY": "legacy-auth-json-key" }),
+        )
+        .unwrap();
+        let detected = detected_live_custom_provider(&dir).unwrap().unwrap();
+        assert_eq!(detected.api_key.as_deref(), Some("legacy-auth-json-key"));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn provider_table_declares_own_auth_requires_usable_values() {
+        for (label, line, expected) in [
+            ("env-key", "env_key = 'CODEXX_FIXTURE_ENV_KEY'", true),
+            ("empty-env-key", "env_key = ''", false),
+            ("blank-env-key", "env_key = '   '", false),
+            ("no-auth", "name = 'fixture'", false),
+            ("auth-command", "auth = { command = 'fixture' }", true),
+            ("empty-auth-table", "auth = {}", false),
+            ("empty-auth-command", "auth = { command = '' }", false),
+            ("blank-auth-command", "auth = { command = '  ' }", false),
+            (
+                "static-authorization",
+                "http_headers = { Authorization = 'fixture' }",
+                true,
+            ),
+            (
+                "empty-static-authorization",
+                "http_headers = { Authorization = '' }",
+                false,
+            ),
+            (
+                "env-authorization",
+                "env_http_headers = { Authorization = 'FIXTURE_AUTH' }",
+                true,
+            ),
+            (
+                "empty-env-authorization",
+                "env_http_headers = { Authorization = '' }",
+                false,
+            ),
+            (
+                "blank-env-goog-api-key",
+                "env_http_headers = { 'x-goog-api-key' = '  ' }",
+                false,
+            ),
+            (
+                "non-credential-header",
+                "http_headers = { 'X-Trace' = 'fixture' }",
+                false,
+            ),
+        ] {
+            let doc = format!("[custom]\n{line}\n")
+                .parse::<DocumentMut>()
+                .unwrap();
+            assert_eq!(
+                provider_table_declares_own_auth(doc["custom"].as_table().unwrap()),
+                expected,
+                "{label}"
+            );
+        }
+    }
+
+    #[test]
+    fn detected_env_key_route_survives_persist_repeated_activation_and_switching() {
+        // End to end: an env_key live route with a stale auth.json key left
+        // by a previous route is persisted before switches, then activated
+        // repeatedly and switched away from and back to. The declared
+        // env_key must survive every step and the stale key must never be
+        // adopted into the saved record, the live config, or auth.json.
+        let _guard = crate::app_db::test_db_guard();
+        let tag = 60_014;
+        let dir = active_provider_test_dir("detected-env-persist", tag);
+        let base_url = format!("https://detected-env-{tag}.example.test/v1");
+        write_text(
+            &config_path(&dir),
+            &format!(
+                "model_provider = 'custom'\nmodel = 'fixture-model'\n\n[model_providers.custom]\nname = 'Detected env fixture {tag}'\nbase_url = '{base_url}'\nwire_api = 'responses'\nrequires_openai_auth = false\nenv_key = 'CODEXX_FIXTURE_ENV_KEY'\n"
+            ),
+        )
+        .unwrap();
+        write_json(
+            &auth_path(&dir),
+            &json!({ "OPENAI_API_KEY": "stale-auth-json-fixture-key" }),
+        )
+        .unwrap();
+
+        let detected = detected_live_custom_provider(&dir).unwrap().unwrap();
+        assert!(detected.api_key.is_none());
+        assert!(detected
+            .toml_config
+            .as_deref()
+            .is_some_and(|text| text.contains("CODEXX_FIXTURE_ENV_KEY")));
+
+        assert!(persist_detected_live_custom_provider(&dir)
+            .unwrap()
+            .is_some());
+        let saved = list_saved_providers_inner()
+            .unwrap()
+            .into_iter()
+            .find(|provider| provider.base_url == base_url)
+            .expect("persisted detected provider");
+        assert!(saved.api_key.is_none());
+        let saved_toml = saved.toml_config.clone().unwrap();
+        assert!(saved_toml.contains("CODEXX_FIXTURE_ENV_KEY"));
+        assert!(!saved_toml.contains("stale-auth-json-fixture-key"));
+
+        let assert_env_route_live = |dir: &Path| {
+            let config = fs::read_to_string(config_path(dir)).unwrap();
+            assert!(config.contains("CODEXX_FIXTURE_ENV_KEY"));
+            assert!(!config.contains("experimental_bearer_token"));
+            assert!(!config.contains("stale-auth-json-fixture-key"));
+            if let Ok(auth) = fs::read_to_string(auth_path(dir)) {
+                assert!(!auth.contains("stale-auth-json-fixture-key"));
+            }
+        };
+
+        // Repeated activation of the same route.
+        for _ in 0..2 {
+            activate_saved_provider_inner(Some(dir.display().to_string()), saved.id.clone())
+                .unwrap();
+            assert_env_route_live(&dir);
+        }
+
+        // Switch to another route and back.
+        let alternate = save_provider_inner(active_provider_fixture(
+            tag + 1,
+            &format!("detected-env-alternate-{tag}"),
+            "Alternate fixture",
+            "other-model",
+            "alternate-fixture-key",
+        ))
+        .unwrap();
+        activate_saved_provider_inner(Some(dir.display().to_string()), alternate.id.clone())
+            .unwrap();
+        activate_saved_provider_inner(Some(dir.display().to_string()), saved.id.clone()).unwrap();
+        assert_env_route_live(&dir);
+
+        let saved = saved_provider(&saved.id);
+        assert!(saved.api_key.is_none());
+        assert!(saved
+            .toml_config
+            .unwrap()
+            .contains("CODEXX_FIXTURE_ENV_KEY"));
+        delete_provider_inner(&saved.id).unwrap();
+        delete_provider_inner(&alternate.id).unwrap();
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
