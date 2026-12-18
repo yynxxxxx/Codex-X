@@ -193,14 +193,14 @@
 
 ## 交流
 
-用 QQ 扫描任一二维码，加入 AI 技术交流群。
+用 QQ 扫描二维码，加入 AI 技术交流群。**群 1（3000 人）、群 2（2000 人）已满，请直接加 3 群。**
 
 <div align="center">
   <table>
     <tr>
-      <td align="center" valign="top"><b>QQ AI 技术交流群 1</b><br /><a href="docs/community/qq-group-1.png"><img src="docs/community/qq-group-1.png" alt="QQ AI 技术交流群 1 二维码" width="220" /></a></td>
-      <td align="center" valign="top"><b>QQ AI 技术交流群 2</b><br /><a href="docs/community/qq-group-2.png"><img src="docs/community/qq-group-2.png" alt="QQ AI 技术交流群 2 二维码" width="220" /></a></td>
-      <td align="center" valign="top"><b>QQ AI 技术交流群 3</b><br /><a href="docs/community/qq-group-3.png"><img src="docs/community/qq-group-3.png" alt="QQ AI 技术交流群 3 二维码" width="220" /></a></td>
+      <td align="center" valign="top"><b>QQ AI 技术交流群 1</b><br /><sub>3000 人已满，请加 3 群</sub><br /><a href="docs/community/qq-group-1.png"><img src="docs/community/qq-group-1.png" alt="QQ AI 技术交流群 1 二维码" width="220" /></a></td>
+      <td align="center" valign="top"><b>QQ AI 技术交流群 2</b><br /><sub>2000 人已满，请加 3 群</sub><br /><a href="docs/community/qq-group-2.png"><img src="docs/community/qq-group-2.png" alt="QQ AI 技术交流群 2 二维码" width="220" /></a></td>
+      <td align="center" valign="top"><b>QQ AI 技术交流群 3</b><br /><sub>推荐加入</sub><br /><a href="docs/community/qq-group-3.png"><img src="docs/community/qq-group-3.png" alt="QQ AI 技术交流群 3 二维码" width="220" /></a></td>
     </tr>
   </table>
 </div>

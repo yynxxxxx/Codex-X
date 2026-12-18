@@ -188,14 +188,14 @@ These screenshots show Codex-X v0.3.35 with the Atlas Studio demo workspace. Sel
 
 ## Community
 
-Scan any code with QQ to join an AI technology discussion group.
+Scan with QQ to join the AI technology discussion group. **Group 1 (3,000 members) and Group 2 (2,000 members) are full — please join Group 3.**
 
 <div align="center">
   <table>
     <tr>
-      <td align="center" valign="top"><b>QQ discussion group 1</b><br /><a href="docs/community/qq-group-1.png"><img src="docs/community/qq-group-1.png" alt="QQ discussion group 1 QR code" width="220" /></a></td>
-      <td align="center" valign="top"><b>QQ discussion group 2</b><br /><a href="docs/community/qq-group-2.png"><img src="docs/community/qq-group-2.png" alt="QQ discussion group 2 QR code" width="220" /></a></td>
-      <td align="center" valign="top"><b>QQ discussion group 3</b><br /><a href="docs/community/qq-group-3.png"><img src="docs/community/qq-group-3.png" alt="QQ discussion group 3 QR code" width="220" /></a></td>
+      <td align="center" valign="top"><b>QQ discussion group 1</b><br /><sub>Full (3,000 members) — join Group 3</sub><br /><a href="docs/community/qq-group-1.png"><img src="docs/community/qq-group-1.png" alt="QQ discussion group 1 QR code" width="220" /></a></td>
+      <td align="center" valign="top"><b>QQ discussion group 2</b><br /><sub>Full (2,000 members) — join Group 3</sub><br /><a href="docs/community/qq-group-2.png"><img src="docs/community/qq-group-2.png" alt="QQ discussion group 2 QR code" width="220" /></a></td>
+      <td align="center" valign="top"><b>QQ discussion group 3</b><br /><sub>Open · Recommended</sub><br /><a href="docs/community/qq-group-3.png"><img src="docs/community/qq-group-3.png" alt="QQ discussion group 3 QR code" width="220" /></a></td>
     </tr>
   </table>
 </div>
