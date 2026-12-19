@@ -562,6 +562,26 @@ fn provider_table_declares_own_auth(table: &toml_edit::Table) -> bool {
     })
 }
 
+pub(super) fn saved_provider_declares_own_auth(provider: &SavedProvider) -> bool {
+    // Persistence must not restore a saved key beside a declared credential
+    // source in the detected route's TOML; that key would strip the declared
+    // source on the next activation.
+    let Some(text) = provider.toml_config.as_deref() else {
+        return false;
+    };
+    let Ok(doc) = text.parse::<DocumentMut>() else {
+        return false;
+    };
+    let Some(provider_id) = string_value(&doc, "model_provider") else {
+        return false;
+    };
+    doc.get("model_providers")
+        .and_then(|item| item.as_table())
+        .and_then(|providers| providers.get(provider_id.as_str()))
+        .and_then(|item| item.as_table())
+        .is_some_and(provider_table_declares_own_auth)
+}
+
 pub(crate) fn detected_live_custom_provider(codex_dir: &Path) -> Result<Option<SavedProvider>> {
     let cfg = config_path(codex_dir);
     let text = read_to_string_if_exists(&cfg)?;
@@ -1276,11 +1296,14 @@ fn merge_provider_toml_into_live_with_policy(
         .get("requires_openai_auth")
         .and_then(|item| item.as_bool())
         .unwrap_or(false);
-    let has_env_key = source_provider
-        .get("env_key")
-        .and_then(Item::as_str)
-        .is_some_and(|name| !name.trim().is_empty());
-    if requires_openai_auth && api_key.is_none() && !has_env_key {
+    // A usable declared credential source (env_key, an auth command, or a
+    // credential header) satisfies requires_openai_auth, matching detection,
+    // which discards the stale auth.json key for such routes instead of
+    // persisting it beside the declared source.
+    if requires_openai_auth
+        && api_key.is_none()
+        && !provider_table_declares_own_auth(&source_provider)
+    {
         return Err(CodexxError::Config(
             "该供应商需要 API Key，未切换且未修改 auth.json".to_string(),
         ));
@@ -1769,11 +1792,16 @@ pub(crate) fn activate_saved_provider_inner(
     ensure_directory(&codex_dir)?;
     let _lock = acquire_live_config_lock(&codex_dir)?;
     migrate_legacy_prompt_config_locked(&codex_dir)?;
-    let saved = super::store::provider_by_id_on_connection(&open_store()?, provider_id.trim())?
-        .ok_or_else(|| CodexxError::Config("供应商已不存在，请刷新列表后重试".into()))?;
     let active_config = read_file_snapshot(&config_path(&codex_dir))?;
     let rollback = persist_detected_live_custom_provider(&codex_dir)?;
-    let result = apply_saved_provider_locked(&saved, &codex_dir, active_config);
+    // Read the target after persisting the detected live route: persistence
+    // may have just replaced a stale saved key beside a declared credential
+    // source, and applying the pre-persist snapshot would strip that source.
+    let result = (|| {
+        let saved = super::store::provider_by_id_on_connection(&open_store()?, provider_id.trim())?
+            .ok_or_else(|| CodexxError::Config("供应商已不存在，请刷新列表后重试".into()))?;
+        apply_saved_provider_locked(&saved, &codex_dir, active_config)
+    })();
     rollback_persisted_provider(result, rollback)
 }
 
@@ -1805,7 +1833,9 @@ mod tests {
     use super::*;
     use crate::file_io::{write_json, write_text};
     use crate::providers::{delete_provider_inner, remember_active_provider_on_connection};
-    use crate::providers::{list_saved_providers_inner, save_provider_inner};
+    use crate::providers::{
+        duplicate_provider_inner, list_saved_providers_inner, save_provider_inner,
+    };
     use serde_json::json;
     use std::fs;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -3290,6 +3320,196 @@ command = "docs-server"
             .unwrap()
             .contains("CODEXX_FIXTURE_ENV_KEY"));
         delete_provider_inner(&saved.id).unwrap();
+        delete_provider_inner(&alternate.id).unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn detected_declared_auth_route_with_openai_auth_reactivates_after_switching() {
+        // requires_openai_auth = true plus a usable auth.command or
+        // credential header (and no env_key) declares its own credential
+        // source: detection discards the stale auth.json key, so activation
+        // must accept the declared source instead of demanding an API key
+        // when the saved provider is reactivated after switching away.
+        let _guard = crate::app_db::test_db_guard();
+        for (index, (label, auth_line, marker)) in [
+            (
+                "auth-command",
+                "auth = { command = 'fixture-never-executed' }\n",
+                "fixture-never-executed",
+            ),
+            (
+                "credential-header",
+                "http_headers = { 'X-Api-Key' = 'fixture-header-key' }\n",
+                "fixture-header-key",
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let tag = 60_015 + index as u64;
+            let dir = active_provider_test_dir(&format!("detected-openai-auth-{label}"), tag);
+            let base_url = format!("https://detected-openai-auth-{tag}.example.test/v1");
+            write_text(
+                &config_path(&dir),
+                &format!(
+                    "model_provider = 'custom'\nmodel = 'fixture-model'\n\n[model_providers.custom]\nname = 'Detected openai auth fixture {tag}'\nbase_url = '{base_url}'\nwire_api = 'responses'\nrequires_openai_auth = true\n{auth_line}"
+                ),
+            )
+            .unwrap();
+            write_json(
+                &auth_path(&dir),
+                &json!({ "OPENAI_API_KEY": "stale-auth-json-fixture-key" }),
+            )
+            .unwrap();
+
+            let detected = detected_live_custom_provider(&dir).unwrap().unwrap();
+            assert!(
+                detected.api_key.is_none(),
+                "{label}: stale auth.json key must not be adopted"
+            );
+            assert!(persist_detected_live_custom_provider(&dir)
+                .unwrap()
+                .is_some());
+            let saved = list_saved_providers_inner()
+                .unwrap()
+                .into_iter()
+                .find(|provider| provider.base_url == base_url)
+                .expect("persisted detected provider");
+            assert!(saved.api_key.is_none(), "{label}");
+            assert!(saved.requires_openai_auth, "{label}");
+
+            let alternate = save_provider_inner(active_provider_fixture(
+                tag + 100,
+                &format!("detected-openai-auth-alternate-{tag}"),
+                "Alternate fixture",
+                "other-model",
+                "alternate-fixture-key",
+            ))
+            .unwrap();
+            activate_saved_provider_inner(Some(dir.display().to_string()), alternate.id.clone())
+                .unwrap();
+            activate_saved_provider_inner(Some(dir.display().to_string()), saved.id.clone())
+                .unwrap_or_else(|error| {
+                    panic!("{label}: declared-auth route must reactivate: {error}")
+                });
+
+            let config = fs::read_to_string(config_path(&dir)).unwrap();
+            assert!(config.contains(marker), "{label}: declared source survives");
+            assert!(!config.contains("stale-auth-json-fixture-key"), "{label}");
+            if let Ok(auth) = fs::read_to_string(auth_path(&dir)) {
+                assert!(!auth.contains("stale-auth-json-fixture-key"), "{label}");
+            }
+            delete_provider_inner(&saved.id).unwrap();
+            delete_provider_inner(&alternate.id).unwrap();
+            fs::remove_dir_all(dir).unwrap();
+        }
+
+        // A blank declaration is not a credential source: the activation
+        // guard must still demand an API key for requires_openai_auth.
+        for auth_line in ["", "auth = { command = '  ' }\n"] {
+            let config = format!(
+                "model_provider = 'custom'\nmodel = 'fixture-model'\n\n[model_providers.custom]\nname = 'Guard fixture'\nbase_url = 'https://guard.example.test/v1'\nwire_api = 'responses'\nrequires_openai_auth = true\n{auth_line}"
+            );
+            let error = merge_provider_toml_into_live(Path::new("fixture.toml"), "", &config, None)
+                .expect_err("blank declared auth must not satisfy the guard");
+            assert!(error.to_string().contains("需要 API Key"), "{error}");
+        }
+    }
+
+    #[test]
+    fn matched_saved_key_is_not_restored_beside_declared_env_key() {
+        // A saved provider with key A whose live route now declares env_key
+        // (same endpoint/name/model) must stay keyless through duplicate,
+        // persistence, and activation; restoring A beside env_key would
+        // strip env_key on the next activation.
+        let _guard = crate::app_db::test_db_guard();
+        let tag = 60_020;
+        let dir = active_provider_test_dir("matched-saved-env", tag);
+        let id = format!("matched-saved-env-{tag}");
+        let name = format!("Matched saved env fixture {tag}");
+        let original = save_provider_inner(active_provider_fixture(
+            tag,
+            &id,
+            &name,
+            "fixture-model",
+            "saved-fixture-key-a",
+        ))
+        .unwrap();
+        write_text(
+            &config_path(&dir),
+            &format!(
+                "model_provider = 'custom'\nmodel = 'fixture-model'\n\n[model_providers.custom]\nname = '{name}'\nbase_url = '{}'\nwire_api = 'responses'\nrequires_openai_auth = false\nenv_key = 'CODEXX_FIXTURE_ENV_KEY'\n",
+                original.base_url
+            ),
+        )
+        .unwrap();
+        write_json(
+            &auth_path(&dir),
+            &json!({ "OPENAI_API_KEY": "stale-auth-json-fixture-key" }),
+        )
+        .unwrap();
+
+        let detected = detected_live_custom_provider(&dir).unwrap().unwrap();
+        assert!(detected.api_key.is_none());
+
+        let duplicated =
+            duplicate_provider_inner(Some(dir.display().to_string()), None, None).unwrap();
+        assert!(
+            duplicated.provider.api_key.is_none(),
+            "duplicate must not restore the saved key beside env_key"
+        );
+        assert!(duplicated
+            .provider
+            .toml_config
+            .as_deref()
+            .is_some_and(|text| text.contains("CODEXX_FIXTURE_ENV_KEY")));
+        delete_provider_inner(&duplicated.provider.id).unwrap();
+
+        assert!(persist_detected_live_custom_provider(&dir)
+            .unwrap()
+            .is_some());
+        let saved = saved_provider(&original.id);
+        assert!(
+            saved.api_key.is_none(),
+            "persistence must not restore the saved key beside env_key"
+        );
+        assert!(saved
+            .toml_config
+            .as_deref()
+            .is_some_and(|text| text.contains("CODEXX_FIXTURE_ENV_KEY")));
+
+        let assert_env_route_live = |dir: &Path| {
+            let config = fs::read_to_string(config_path(dir)).unwrap();
+            assert!(config.contains("CODEXX_FIXTURE_ENV_KEY"));
+            assert!(!config.contains("experimental_bearer_token"));
+            assert!(!config.contains("saved-fixture-key-a"));
+            if let Ok(auth) = fs::read_to_string(auth_path(dir)) {
+                assert!(!auth.contains("saved-fixture-key-a"));
+                assert!(!auth.contains("stale-auth-json-fixture-key"));
+            }
+        };
+
+        // Direct reactivation of the live route, then switch away and back.
+        activate_saved_provider_inner(Some(dir.display().to_string()), original.id.clone())
+            .unwrap();
+        assert_env_route_live(&dir);
+        let alternate = save_provider_inner(active_provider_fixture(
+            tag + 1,
+            &format!("matched-saved-env-alternate-{tag}"),
+            "Alternate fixture",
+            "other-model",
+            "alternate-fixture-key",
+        ))
+        .unwrap();
+        activate_saved_provider_inner(Some(dir.display().to_string()), alternate.id.clone())
+            .unwrap();
+        activate_saved_provider_inner(Some(dir.display().to_string()), original.id.clone())
+            .unwrap();
+        assert_env_route_live(&dir);
+        assert!(saved_provider(&original.id).api_key.is_none());
+
+        delete_provider_inner(&original.id).unwrap();
         delete_provider_inner(&alternate.id).unwrap();
         fs::remove_dir_all(dir).unwrap();
     }
