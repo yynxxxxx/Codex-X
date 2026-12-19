@@ -29,8 +29,12 @@ function canonicalUpstreamApi(value: string): UpstreamApi | undefined {
 }
 
 export function providerUpstreamApi(provider: { upstreamApi?: string | null; wireApi?: string }): string {
-  const configured = provider.upstreamApi?.trim().toLowerCase();
-  if (configured) return canonicalUpstreamApi(configured) ?? configured;
+  // Both sides trim and match case-insensitively, like the backend. An
+  // unknown name is retained verbatim (not lower-cased) on either side, so
+  // the editor stays visibly unsupported and the stored name is not rewritten
+  // merely by classifying the provider.
+  const configured = provider.upstreamApi?.trim();
+  if (configured) return canonicalUpstreamApi(configured.toLowerCase()) ?? configured;
   const legacy = provider.wireApi?.trim();
   if (!legacy || legacy.toLowerCase() === "official") return "responses";
   return canonicalUpstreamApi(legacy.toLowerCase()) ?? legacy;
