@@ -38,6 +38,91 @@ fn streamed(api: UpstreamApi, input: &str, context: ToolContext) -> String {
 }
 
 #[test]
+fn from_provider_accepts_every_alias_from_either_side() {
+    // The frontend mirror of this table lives in providerProtocol.ts; both
+    // sides must canonicalize the same names so the editor, routing and
+    // connection tests agree on whether conversion is required.
+    let groups: [(UpstreamApi, &[&str]); 4] = [
+        (UpstreamApi::Responses, &["responses", "openai_responses"]),
+        (
+            UpstreamApi::ChatCompletions,
+            &[
+                "chat",
+                "chat_completions",
+                "openai_chat",
+                "chat-completions",
+            ],
+        ),
+        (
+            UpstreamApi::AnthropicMessages,
+            &[
+                "anthropic",
+                "anthropic_messages",
+                "anthropic-messages",
+                "messages",
+                "claude",
+            ],
+        ),
+        (
+            UpstreamApi::Gemini,
+            &["gemini", "gemini_native", "generate_content"],
+        ),
+    ];
+    for (expected, names) in groups {
+        for name in names {
+            let padded_upper = format!(" \t{}\n", name.to_ascii_uppercase());
+            for (value, legacy) in [
+                (Some(*name), "responses"),
+                (None, *name),
+                (Some("  "), *name),
+                (Some(padded_upper.as_str()), "responses"),
+                (None, padded_upper.as_str()),
+            ] {
+                let parsed = UpstreamApi::from_provider(value, legacy).unwrap();
+                assert_eq!(parsed, expected, "{value:?} / {legacy:?}");
+                assert_eq!(
+                    parsed.requires_routing(),
+                    expected != UpstreamApi::Responses,
+                    "{value:?} / {legacy:?}"
+                );
+            }
+            // A name from another group on the legacy side never merges
+            // into this protocol: the explicit choice decides.
+            for (other, other_names) in groups {
+                if other == expected {
+                    continue;
+                }
+                for other_name in other_names {
+                    assert_eq!(
+                        UpstreamApi::from_provider(Some(name), other_name).unwrap(),
+                        expected,
+                        "{name} / {other_name}"
+                    );
+                }
+            }
+        }
+    }
+    for unknown in [
+        "unknown_native",
+        "Unknown_Native",
+        "responses2",
+        "chat_completion",
+        "message",
+        "gemini-native",
+        "official",
+    ] {
+        assert!(
+            UpstreamApi::from_provider(Some(unknown), "responses").is_err(),
+            "{unknown:?} must not read as a known protocol"
+        );
+        assert!(
+            UpstreamApi::from_provider(None, unknown).is_err(),
+            "legacy {unknown:?} must not read as a known protocol"
+        );
+    }
+}
+
+#[test]
 fn request_conversions_preserve_roles_media_tools_and_parallel_results() {
     let body = json!({"model":"fixture","instructions":"system instruction","max_output_tokens":7000,"client_metadata":{"session_id":"fixture-session","client_version":"fixture"},"input":[
         {"role":"developer","content":"developer instruction"},
