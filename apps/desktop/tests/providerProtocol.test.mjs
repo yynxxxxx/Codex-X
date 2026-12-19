@@ -119,10 +119,16 @@ test("unknown protocols are retained verbatim and never read as native", () => {
       assert.equal(providerRequiresConversion(provider), true, JSON.stringify(provider));
     }
   }
-  // The legacy-only "official" marker and a missing legacy name are native.
-  for (const wireApi of ["", "official", " Official "]) {
+  // Only the exact legacy "official" marker (after trimming) and a missing
+  // legacy name are native; the backend rejects other casings, so they stay
+  // visibly unsupported instead of displaying as Responses.
+  for (const wireApi of ["", "official", " official "]) {
     assert.equal(providerUpstreamApi({ wireApi }), "responses", JSON.stringify(wireApi));
     assert.equal(providerRequiresConversion({ wireApi }), false, JSON.stringify(wireApi));
+  }
+  for (const wireApi of [" Official ", "OFFICIAL"]) {
+    assert.equal(providerUpstreamApi({ wireApi }), wireApi.trim(), JSON.stringify(wireApi));
+    assert.equal(providerRequiresConversion({ wireApi }), true, JSON.stringify(wireApi));
   }
 });
 

@@ -36,7 +36,9 @@ export function providerUpstreamApi(provider: { upstreamApi?: string | null; wir
   const configured = provider.upstreamApi?.trim();
   if (configured) return canonicalUpstreamApi(configured.toLowerCase()) ?? configured;
   const legacy = provider.wireApi?.trim();
-  if (!legacy || legacy.toLowerCase() === "official") return "responses";
+  // Only the exact legacy "official" marker is native; the backend rejects
+  // other casings, so they must stay visibly unsupported.
+  if (!legacy || legacy === "official") return "responses";
   return canonicalUpstreamApi(legacy.toLowerCase()) ?? legacy;
 }
 
