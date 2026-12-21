@@ -57,8 +57,8 @@ use file_io::{directory_exists, ensure_directory, parse_toml_document};
 #[cfg(test)]
 use file_io::{write_json, write_text};
 use live_config::{
-    acquire_live_config_lock, apply_file_change, fail_with_file_rollback, read_file_snapshot,
-    text_from_snapshot, AppliedFileChange,
+    acquire_live_config_lock, apply_file_change, apply_file_change_removing_link_target,
+    fail_with_file_rollback, read_file_snapshot, text_from_snapshot, AppliedFileChange,
 };
 #[cfg(test)]
 use paths::app_home;
@@ -1893,7 +1893,11 @@ fn restore_backup_inner(config_dir: Option<String>, backup_id: String) -> Result
     let mut changes = Vec::new();
     let mutation = (|| -> Result<()> {
         changes.push(apply_file_change(&cfg, config_before, backup_config)?);
-        changes.push(apply_file_change(&auth, auth_before, backup_auth)?);
+        changes.push(apply_file_change_removing_link_target(
+            &auth,
+            auth_before,
+            backup_auth,
+        )?);
         if let Some(backup_agents) = backup_agents {
             changes.push(apply_file_change(&agents, agents_before, backup_agents)?);
         }

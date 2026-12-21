@@ -191,8 +191,11 @@ fn create_atomic_temp(path: &Path, tmp: &Path, private: bool) -> Result<fs::File
 /// target preserves the link; a broken link creates its target, matching
 /// ordinary write-through behaviour.
 pub(crate) fn resolve_file_link(path: &Path) -> Result<PathBuf> {
+    const MAX_LINK_HOPS: usize = 40;
     let mut current = path.to_path_buf();
-    for _ in 0..40 {
+    // 0..=MAX so a chain of exactly MAX links still gets its terminal
+    // path inspected instead of erroring one hop early.
+    for hops in 0..=MAX_LINK_HOPS {
         let metadata = match fs::symlink_metadata(&current) {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -201,7 +204,16 @@ pub(crate) fn resolve_file_link(path: &Path) -> Result<PathBuf> {
             Err(error) => return Err(io_err(&current, error)),
         };
         if !metadata.file_type().is_symlink() {
+            if metadata.is_dir() {
+                return Err(CodexxError::Config(format!(
+                    "文件路径指向文件夹，不能作为文件写入或删除：{}",
+                    path.display()
+                )));
+            }
             return Ok(current);
+        }
+        if hops == MAX_LINK_HOPS {
+            break;
         }
         let target = fs::read_link(&current).map_err(|e| io_err(&current, e))?;
         current = if target.is_absolute() {
@@ -219,6 +231,19 @@ pub(crate) fn resolve_file_link(path: &Path) -> Result<PathBuf> {
     )))
 }
 
+/// Abort if `path` no longer resolves to the destination an operation
+/// already validated, so a concurrently retargeted link cannot make the
+/// commit replace or delete a file that was never checked.
+pub(crate) fn ensure_same_link_target(path: &Path, destination: &Path) -> Result<()> {
+    if resolve_file_link(path)? == destination {
+        return Ok(());
+    }
+    Err(CodexxError::Config(format!(
+        "{} 的文件链接目标已被其他程序修改，本次写入已取消，请刷新后重试",
+        path.display()
+    )))
+}
+
 fn atomic_write_with_privacy_and_check<F>(
     path: &Path,
     bytes: &[u8],
@@ -226,7 +251,9 @@ fn atomic_write_with_privacy_and_check<F>(
     pre_commit: F,
 ) -> Result<()>
 where
-    F: FnOnce() -> Result<()>,
+    // The check receives the resolved destination that rename will
+    // replace, so snapshot validation binds to that file, not the link.
+    F: FnOnce(&Path) -> Result<()>,
 {
     use std::sync::atomic::{AtomicU64, Ordering};
     static WRITE_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -254,7 +281,8 @@ where
         file.write_all(bytes).map_err(|e| io_err(&tmp, e))?;
         file.sync_all().map_err(|e| io_err(&tmp, e))?;
         drop(file);
-        pre_commit()?;
+        pre_commit(&destination)?;
+        ensure_same_link_target(path, &destination)?;
         fs::rename(&tmp, &destination).map_err(|e| io_err(path, e))
     })();
     if result.is_err() {
@@ -264,12 +292,12 @@ where
 }
 
 pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
-    atomic_write_with_privacy_and_check(path, bytes, false, || Ok(()))
+    atomic_write_with_privacy_and_check(path, bytes, false, |_| Ok(()))
 }
 
 pub(crate) fn atomic_write_checked<F>(path: &Path, bytes: &[u8], pre_commit: F) -> Result<()>
 where
-    F: FnOnce() -> Result<()>,
+    F: FnOnce(&Path) -> Result<()>,
 {
     atomic_write_with_privacy_and_check(path, bytes, false, pre_commit)
 }
@@ -285,7 +313,7 @@ pub(crate) fn write_json(path: &Path, value: &Value) -> Result<()> {
 
 pub(crate) fn write_private_json(path: &Path, value: &Value) -> Result<()> {
     let text = serde_json::to_string_pretty(value).map_err(|e| json_err(path, e))?;
-    atomic_write_with_privacy_and_check(path, (text + "\n").as_bytes(), true, || Ok(()))
+    atomic_write_with_privacy_and_check(path, (text + "\n").as_bytes(), true, |_| Ok(()))
 }
 
 #[cfg(test)]
@@ -329,7 +357,7 @@ mod tests {
         let path = dir.join("config.toml");
         fs::write(&path, b"old").expect("write original file");
 
-        let error = atomic_write_checked(&path, b"codex-x", || {
+        let error = atomic_write_checked(&path, b"codex-x", |_| {
             fs::write(&path, b"external").expect("simulate external writer");
             Err(CodexxError::Config("stale snapshot".to_string()))
         })
@@ -602,5 +630,131 @@ mod tests {
         assert!(target.is_dir());
         fs::remove_file(&link).expect("remove file link");
         fs::remove_dir_all(root).expect("remove test directory");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_file_link_accepts_exactly_forty_hops_and_rejects_forty_one() {
+        use std::os::unix::fs::symlink;
+
+        let root = temp_dir("resolve-forty-hops");
+        let target = root.join("target.toml");
+        fs::write(&target, b"data").expect("write target");
+        let mut next = target.clone();
+        for index in (0..41).rev() {
+            let link = root.join(format!("link-{index}"));
+            symlink(&next, &link).expect("create chain link");
+            next = link;
+        }
+
+        // link-1 heads a 40-link chain; link-0 heads 41 links.
+        assert_eq!(
+            resolve_file_link(&root.join("link-1")).expect("40 hops resolve"),
+            target
+        );
+        assert!(resolve_file_link(&root.join("link-0")).is_err());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_rejects_a_symlink_to_a_directory_without_temp_residue() {
+        use std::os::unix::fs::symlink;
+
+        let root = temp_dir("atomic-write-directory-link");
+        let target = root.join("managed");
+        fs::create_dir(&target).expect("create target directory");
+        let link = root.join("config.toml");
+        symlink(&target, &link).expect("create directory symlink");
+
+        let error = atomic_write(&link, b"new").expect_err("directory target rejected");
+
+        assert!(error.to_string().contains("文件夹"));
+        assert!(target.is_dir());
+        assert_eq!(fs::read_dir(&root).expect("read root").count(), 2);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn checked_atomic_write_aborts_when_the_link_is_retargeted_before_commit() {
+        use std::os::unix::fs::symlink;
+
+        let root = temp_dir("checked-retarget");
+        let first = root.join("first.toml");
+        let second = root.join("second.toml");
+        fs::write(&first, b"first").expect("write first target");
+        fs::write(&second, b"second").expect("write second target");
+        let link = root.join("config.toml");
+        symlink(&first, &link).expect("create config symlink");
+
+        let error = atomic_write_checked(&link, b"codex-x", |destination| {
+            assert_eq!(destination, first.as_path());
+            fs::remove_file(&link).expect("unlink before retarget");
+            symlink(&second, &link).expect("retarget link");
+            Ok(())
+        })
+        .expect_err("retargeted checked write must fail");
+
+        assert!(error.to_string().contains("链接目标"));
+        assert_eq!(fs::read(&first).expect("read first"), b"first");
+        assert_eq!(fs::read(&second).expect("read second"), b"second");
+        assert_eq!(fs::read_dir(&root).expect("read root").count(), 3);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_keeps_a_linked_auth_json_owner_only() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+
+        let root = temp_dir("linked-auth-permissions");
+        let target = root.join("credentials.data");
+        fs::write(&target, b"old").expect("write credential target");
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o644)).expect("set open mode");
+        let link = root.join("auth.json");
+        symlink(&target, &link).expect("create auth symlink");
+
+        atomic_write(&link, b"new").expect("write through auth symlink");
+
+        // Sensitivity is judged by the logical auth.json name, not the
+        // target's name, so the replaced target stays owner-only.
+        assert_eq!(
+            fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert!(fs::symlink_metadata(&link)
+            .expect("link metadata")
+            .file_type()
+            .is_symlink());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn atomic_write_preserves_a_windows_file_symlink() {
+        use std::os::windows::fs::symlink_file;
+
+        let root = temp_dir("atomic-write-windows-file-link");
+        let target = root.join("managed.toml");
+        fs::write(&target, b"old").expect("write target");
+        let link = root.join("config.toml");
+        match symlink_file(&target, &link) {
+            Ok(()) => {}
+            Err(error) if error.raw_os_error() == Some(1314) => {
+                let _ = fs::remove_dir_all(root);
+                return;
+            }
+            Err(error) => panic!("create file symlink: {error}"),
+        }
+
+        atomic_write(&link, b"new").expect("write through file symlink");
+
+        assert!(fs::symlink_metadata(&link)
+            .expect("link metadata")
+            .file_type()
+            .is_symlink());
+        assert_eq!(fs::read(&target).expect("read target"), b"new");
+        let _ = fs::remove_dir_all(root);
     }
 }

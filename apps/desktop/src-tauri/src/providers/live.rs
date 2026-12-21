@@ -23,7 +23,7 @@ use crate::error::{CodexxError, Result};
 use crate::file_io::{ensure_directory, json_err, parse_toml_document, read_to_string_if_exists};
 use crate::live_config::{
     acquire_live_config_lock, atomic_write_if_unchanged, ensure_file_snapshot_unchanged,
-    read_file_snapshot, remove_file_if_unchanged, restore_file_snapshot_if_unchanged,
+    read_file_snapshot, remove_link_target_if_unchanged, restore_file_snapshot_if_unchanged,
     text_from_snapshot,
 };
 use crate::state::{build_state_after_migration, ActionResult};
@@ -474,7 +474,7 @@ where
             let order = removal_write_order(Some(new_config.as_slice()));
             match order {
                 LiveWriteOrder::AuthFirst => {
-                    remove_file_if_unchanged(&auth, old_auth.as_deref())?;
+                    remove_link_target_if_unchanged(&auth, old_auth.as_deref())?;
                     let write_result = between_writes()
                         .and_then(|()| ensure_file_snapshot_unchanged(&auth, None))
                         .and_then(|()| {
@@ -497,7 +497,7 @@ where
                         .and_then(|()| {
                             ensure_file_snapshot_unchanged(&cfg, Some(new_config.as_slice()))
                         })
-                        .and_then(|()| remove_file_if_unchanged(&auth, old_auth.as_deref()));
+                        .and_then(|()| remove_link_target_if_unchanged(&auth, old_auth.as_deref()));
                     if let Err(error) = write_result {
                         let rollback = restore_file_snapshot_if_unchanged(
                             &cfg,

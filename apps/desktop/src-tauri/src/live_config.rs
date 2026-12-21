@@ -1,5 +1,7 @@
 use crate::error::{CodexxError, Result};
-use crate::file_io::{atomic_write_checked, ensure_directory, io_err, resolve_file_link};
+use crate::file_io::{
+    atomic_write_checked, ensure_directory, ensure_same_link_target, io_err, resolve_file_link,
+};
 use std::fs;
 use std::io::Write;
 use std::path::Path;
@@ -71,17 +73,34 @@ pub(crate) fn atomic_write_if_unchanged(
     expected: Option<&[u8]>,
     replacement: &[u8],
 ) -> Result<()> {
-    atomic_write_checked(path, replacement, || {
-        ensure_file_snapshot_unchanged(path, expected)
+    // Validate the resolved destination rename will replace, not the
+    // link path, so a retargeted link cannot smuggle an unchecked file
+    // past the snapshot comparison.
+    atomic_write_checked(path, replacement, |destination| {
+        ensure_file_snapshot_unchanged(destination, expected)
     })
 }
 
+/// Remove `path` itself. For a symlink this unlinks only the link and
+/// never touches its target: scoped cleanup (prompt files under the
+/// Codex dir) must not delete an externally managed dotfiles target.
 pub(crate) fn remove_file_if_unchanged(path: &Path, expected: Option<&[u8]>) -> Result<()> {
     ensure_file_snapshot_unchanged(path, expected)?;
-    // Remove the link target, not the link itself, mirroring atomic_write:
-    // deleting a linked auth.json must remove the credential it points at
-    // without silently detaching the externally managed file.
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(io_err(path, error)),
+    }
+}
+
+/// Remove the file `path` resolves to, preserving a symlink at `path`.
+/// Only for callers that explicitly own the target's lifecycle, such as
+/// deleting a linked auth.json credential; everything else should use
+/// `remove_file_if_unchanged` and its unlink semantics.
+pub(crate) fn remove_link_target_if_unchanged(path: &Path, expected: Option<&[u8]>) -> Result<()> {
     let destination = resolve_file_link(path)?;
+    ensure_file_snapshot_unchanged(&destination, expected)?;
+    ensure_same_link_target(path, &destination)?;
     match fs::remove_file(&destination) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -94,8 +113,18 @@ pub(crate) fn restore_file_snapshot_if_unchanged(
     expected_current: Option<&[u8]>,
     snapshot: Option<&[u8]>,
 ) -> Result<()> {
+    restore_file_snapshot(path, expected_current, snapshot, false)
+}
+
+fn restore_file_snapshot(
+    path: &Path,
+    expected_current: Option<&[u8]>,
+    snapshot: Option<&[u8]>,
+    remove_link_target: bool,
+) -> Result<()> {
     match snapshot {
         Some(bytes) => atomic_write_if_unchanged(path, expected_current, bytes),
+        None if remove_link_target => remove_link_target_if_unchanged(path, expected_current),
         None => remove_file_if_unchanged(path, expected_current),
     }
 }
@@ -105,6 +134,7 @@ pub(crate) struct AppliedFileChange {
     before: Option<Vec<u8>>,
     after: Option<Vec<u8>>,
     changed: bool,
+    remove_link_target: bool,
 }
 
 impl AppliedFileChange {
@@ -112,10 +142,11 @@ impl AppliedFileChange {
         if !self.changed {
             return Ok(());
         }
-        restore_file_snapshot_if_unchanged(
+        restore_file_snapshot(
             &self.path,
             self.after.as_deref(),
             self.before.as_deref(),
+            self.remove_link_target,
         )
     }
 }
@@ -125,10 +156,31 @@ pub(crate) fn apply_file_change(
     before: Option<Vec<u8>>,
     after: Option<Vec<u8>>,
 ) -> Result<AppliedFileChange> {
+    apply_file_change_with_removal(path, before, after, false)
+}
+
+/// Like `apply_file_change`, but deleting (or rolling back to no file)
+/// removes the resolved link target instead of unlinking `path`. Only
+/// for files whose target this app owns, such as auth.json.
+pub(crate) fn apply_file_change_removing_link_target(
+    path: &Path,
+    before: Option<Vec<u8>>,
+    after: Option<Vec<u8>>,
+) -> Result<AppliedFileChange> {
+    apply_file_change_with_removal(path, before, after, true)
+}
+
+fn apply_file_change_with_removal(
+    path: &Path,
+    before: Option<Vec<u8>>,
+    after: Option<Vec<u8>>,
+    remove_link_target: bool,
+) -> Result<AppliedFileChange> {
     let changed = before != after;
     if changed {
         match after.as_deref() {
             Some(bytes) => atomic_write_if_unchanged(path, before.as_deref(), bytes)?,
+            None if remove_link_target => remove_link_target_if_unchanged(path, before.as_deref())?,
             None => remove_file_if_unchanged(path, before.as_deref())?,
         }
     }
@@ -137,6 +189,7 @@ pub(crate) fn apply_file_change(
         before,
         after,
         changed,
+        remove_link_target,
     })
 }
 
@@ -213,5 +266,127 @@ mod tests {
 
         assert_eq!(fs::read(&path).expect("read file"), b"external");
         fs::remove_dir_all(dir).expect("remove test directory");
+    }
+}
+
+#[cfg(test)]
+mod symlink_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    fn temp_dir(name: &str) -> std::path::PathBuf {
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "codex-x-live-config-{name}-{}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed),
+        ));
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(&path).expect("create test directory");
+        path
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn remove_file_if_unchanged_unlinks_a_prompt_symlink_only() {
+        use std::os::unix::fs::symlink;
+
+        let root = temp_dir("prompt-unlink");
+        let external = root.join("dotfiles-prompt.md");
+        fs::write(&external, b"prompt").expect("write external prompt");
+        let link = root.join("prompt.md");
+        symlink(&external, &link).expect("create prompt symlink");
+
+        remove_file_if_unchanged(&link, Some(b"prompt")).expect("unlink prompt");
+
+        assert!(fs::symlink_metadata(&link).is_err(), "link itself removed");
+        assert_eq!(
+            fs::read(&external).expect("external prompt survives"),
+            b"prompt"
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn remove_link_target_if_unchanged_deletes_target_and_keeps_link() {
+        use std::os::unix::fs::symlink;
+
+        let root = temp_dir("auth-target-remove");
+        let target = root.join("credentials.data");
+        fs::write(&target, b"secret").expect("write credential target");
+        let link = root.join("auth.json");
+        symlink(&target, &link).expect("create auth symlink");
+
+        remove_link_target_if_unchanged(&link, Some(b"secret")).expect("remove target");
+
+        assert!(fs::symlink_metadata(&link)
+            .expect("link metadata")
+            .file_type()
+            .is_symlink());
+        assert!(!target.exists(), "credential target removed");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn remove_link_target_if_unchanged_rejects_a_modified_target() {
+        use std::os::unix::fs::symlink;
+
+        let root = temp_dir("auth-target-modified");
+        let target = root.join("credentials.data");
+        fs::write(&target, b"changed").expect("write credential target");
+        let link = root.join("auth.json");
+        symlink(&target, &link).expect("create auth symlink");
+
+        let error = remove_link_target_if_unchanged(&link, Some(b"secret"))
+            .expect_err("modified target must not be deleted");
+
+        assert!(error.to_string().contains("已被其他程序修改"));
+        assert_eq!(fs::read(&target).expect("target survives"), b"changed");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn apply_file_change_rollback_restores_a_deleted_link_target() {
+        use std::os::unix::fs::symlink;
+
+        let root = temp_dir("auth-rollback");
+        let target = root.join("credentials.data");
+        fs::write(&target, b"secret").expect("write credential target");
+        let link = root.join("auth.json");
+        symlink(&target, &link).expect("create auth symlink");
+
+        let change = apply_file_change_removing_link_target(&link, Some(b"secret".to_vec()), None)
+            .expect("delete credential through link");
+        assert!(!target.exists());
+        change.rollback().expect("roll back deletion");
+
+        assert!(fs::symlink_metadata(&link)
+            .expect("link metadata")
+            .file_type()
+            .is_symlink());
+        assert_eq!(fs::read(&target).expect("target restored"), b"secret");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_if_unchanged_rejects_a_modified_link_target() {
+        use std::os::unix::fs::symlink;
+
+        let root = temp_dir("write-modified-target");
+        let target = root.join("managed.toml");
+        fs::write(&target, b"external").expect("write target");
+        let link = root.join("config.toml");
+        symlink(&target, &link).expect("create config symlink");
+
+        let error = atomic_write_if_unchanged(&link, Some(b"old"), b"new")
+            .expect_err("modified target must not be overwritten");
+
+        assert!(error.to_string().contains("已被其他程序修改"));
+        assert_eq!(fs::read(&target).expect("target survives"), b"external");
+        let _ = fs::remove_dir_all(root);
     }
 }
