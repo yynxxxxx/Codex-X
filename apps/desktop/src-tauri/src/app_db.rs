@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
-const APP_DB_SCHEMA_VERSION: i64 = 10;
+const APP_DB_SCHEMA_VERSION: i64 = 11;
 
 struct DatabaseInitializer {
     migration_lock: Mutex<()>,
@@ -266,6 +266,23 @@ fn initialize_schema(conn: &Connection) -> Result<()> {
             codex_dir TEXT PRIMARY KEY,
             order_json TEXT NOT NULL,
             updated_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS app_settings (
+            key TEXT PRIMARY KEY,
+            value_json TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS provider_proxy_overrides (
+            provider_id TEXT PRIMARY KEY,
+            mode TEXT NOT NULL CHECK(mode IN ('inherit', 'direct', 'custom')),
+            proxy_url TEXT,
+            updated_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS project_workspaces (
+            path TEXT PRIMARY KEY,
+            label TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
         );",
     )
     .map_err(|e| CodexxError::Database(e.to_string()))?;
@@ -298,6 +315,30 @@ fn initialize_schema(conn: &Connection) -> Result<()> {
         "providers",
         "upstream_api",
         "ALTER TABLE providers ADD COLUMN upstream_api TEXT",
+    )?;
+    ensure_sqlite_column(
+        conn,
+        "managed_skills",
+        "repo_owner",
+        "ALTER TABLE managed_skills ADD COLUMN repo_owner TEXT",
+    )?;
+    ensure_sqlite_column(
+        conn,
+        "managed_skills",
+        "repo_name",
+        "ALTER TABLE managed_skills ADD COLUMN repo_name TEXT",
+    )?;
+    ensure_sqlite_column(
+        conn,
+        "managed_skills",
+        "repo_branch",
+        "ALTER TABLE managed_skills ADD COLUMN repo_branch TEXT",
+    )?;
+    ensure_sqlite_column(
+        conn,
+        "managed_skills",
+        "subpath",
+        "ALTER TABLE managed_skills ADD COLUMN subpath TEXT",
     )?;
     conn.execute_batch(
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_providers_source_identity
@@ -812,6 +853,73 @@ mod tests {
             .execute_batch("ROLLBACK")
             .expect("release write lock");
         drop(writer);
+        remove_test_db(&path);
+    }
+
+    #[test]
+    fn version_ten_database_migrates_to_v11_without_data_loss() {
+        let path = test_db_path("v10-to-v11");
+        let initializer = DatabaseInitializer::new();
+        ensure_directory(path.parent().unwrap()).expect("create test db parent");
+        {
+            let conn = Connection::open(&path).expect("create v10 db");
+            conn.execute_batch(
+                "CREATE TABLE providers (
+                    id TEXT PRIMARY KEY,
+                    provider_name TEXT NOT NULL,
+                    base_url TEXT NOT NULL,
+                    model TEXT NOT NULL,
+                    api_key TEXT,
+                    toml_config TEXT,
+                    wire_api TEXT NOT NULL DEFAULT 'responses',
+                    requires_openai_auth INTEGER NOT NULL DEFAULT 1,
+                    model_mappings_json TEXT NOT NULL DEFAULT '[]',
+                    upstream_api TEXT,
+                    source TEXT NOT NULL DEFAULT 'manual',
+                    source_id TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE managed_skills (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    description TEXT,
+                    directory TEXT NOT NULL,
+                    source_path TEXT,
+                    content_hash TEXT,
+                    enabled INTEGER NOT NULL DEFAULT 0,
+                    updated_at TEXT NOT NULL
+                );
+                INSERT INTO providers (id, provider_name, base_url, model, created_at, updated_at)
+                VALUES ('p1', 'Provider One', 'https://example.com/v1', 'gpt-5', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+                INSERT INTO managed_skills (id, name, directory, enabled, updated_at)
+                VALUES ('s1', 'Skill One', 'skill-one', 1, '2026-01-01T00:00:00Z');
+                PRAGMA user_version = 10;",
+            )
+            .expect("seed v10 database");
+        }
+        let conn = initializer.open_at(&path).expect("migrate v10 to v11");
+        assert_eq!(schema_version(&conn).unwrap(), APP_DB_SCHEMA_VERSION);
+        let provider_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM providers WHERE id = 'p1'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(provider_count, 1);
+        let skill_cols = table_column_set(&conn, "managed_skills").unwrap();
+        assert!(skill_cols.contains("repo_owner"));
+        assert!(skill_cols.contains("repo_name"));
+        assert!(skill_cols.contains("repo_branch"));
+        assert!(skill_cols.contains("subpath"));
+        let tables: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('app_settings', 'provider_proxy_overrides', 'project_workspaces')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(tables, 3);
+        drop(conn);
         remove_test_db(&path);
     }
 }

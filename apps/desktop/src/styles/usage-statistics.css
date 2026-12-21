@@ -3,9 +3,9 @@
   gap: 3px;
   padding: 4px;
   margin-bottom: 22px;
-  border: 1px solid var(--cx-page-border);
+  border: 1px solid var(--cx-page-border, var(--ui-border));
   border-radius: 9px;
-  background: var(--cx-page-status-neutral);
+  background: var(--cx-page-status-neutral, var(--ui-surface-muted));
 }
 
 .cx-settings-tab {
@@ -18,17 +18,18 @@
   padding: 0 15px;
   border: 1px solid transparent;
   border-radius: 6px;
-  color: var(--cx-page-muted);
+  color: var(--cx-page-muted, var(--ui-text-muted));
   background: transparent;
   font-size: 12px;
   font-weight: 650;
+  cursor: pointer;
 }
 
-.cx-settings-tab:hover { color: var(--cx-page-text); background: var(--cx-page-surface-hover); }
-.cx-settings-tab[aria-selected="true"] { color: var(--cx-page-blue); border-color: var(--cx-page-border); background: var(--cx-page-surface); box-shadow: 0 1px 3px #2022260d; }
+.cx-settings-tab:hover { color: var(--cx-page-text, var(--ui-text)); background: var(--cx-page-surface-hover, var(--ui-surface-elevated)); }
+.cx-settings-tab[aria-selected="true"] { color: var(--cx-page-blue, var(--ui-control-accent)); border-color: var(--cx-page-border, var(--ui-border)); background: var(--cx-page-surface, var(--ui-surface)); box-shadow: 0 1px 3px #2022260d; }
 .cx-settings-tab:focus-visible,
 .cx-usage button:not(.ui-select__trigger):focus-visible,
-.cx-usage summary:focus-visible { outline: 2px solid var(--cx-page-blue); outline-offset: 3px; }
+.cx-usage summary:focus-visible { outline: 2px solid var(--cx-page-blue, var(--ui-control-accent)); outline-offset: 3px; }
 .cx-settings-panel[hidden] { display: none; }
 
 .cx-usage {
@@ -201,6 +202,91 @@
 :root[data-theme="dark"] .cx-usage-model-color-2 { stroke: #526f9f; background: #526f9f; }
 :root[data-theme="dark"] .cx-usage-model-color-3 { stroke: #b0a9e8; background: #b0a9e8; }
 :root[data-theme="dark"] .cx-usage-model-color-4 { stroke: #d8b478; background: #d8b478; }
+
+.cx-usage-heading-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.cx-usage-cost-strip { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.cx-usage-cost-card { display: grid; gap: 6px; align-content: start; padding: 15px 16px; border-radius: 13px; border: 1px solid var(--cx-page-border, var(--ui-border)); background: var(--cx-page-surface, var(--ui-surface)); }
+.cx-usage-cost-card--savings { border-color: color-mix(in srgb, var(--ui-success) 34%, var(--cx-page-border, var(--ui-border))); background: color-mix(in srgb, var(--ui-success) 8%, var(--cx-page-surface, var(--ui-surface))); }
+.cx-usage-cost-label { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 650; color: var(--ui-text-muted); }
+.cx-usage-cost-tag { margin-left: auto; padding: 1px 6px; border-radius: 5px; font-size: 11px; background: var(--ui-accent-soft); color: var(--ui-control-accent); }
+.cx-usage-cost-value { font-size: 24px; font-weight: 760; font-variant-numeric: tabular-nums; color: var(--ui-text); }
+.cx-usage-cost-card--savings .cx-usage-cost-value { color: var(--ui-success); }
+.cx-usage-cost-card small { font-size: 11.5px; line-height: 1.5; color: var(--ui-text-muted); }
+.cx-usage-cost-link { margin-left: auto; border: 0; background: transparent; color: var(--ui-control-accent); font: inherit; font-size: 12px; font-weight: 650; cursor: pointer; padding: 0; }
+.cx-usage-budget-numbers { display: flex; align-items: baseline; gap: 6px; font-variant-numeric: tabular-nums; }
+.cx-usage-budget-numbers strong { font-size: 20px; color: var(--ui-text); }
+.cx-usage-budget-numbers span { font-size: 12.5px; color: var(--ui-text-muted); }
+.cx-usage-budget-pct { margin-left: auto; font-weight: 700; }
+.cx-usage-budget-pct.is-warn { color: var(--ui-warning); }
+.cx-usage-budget-pct.is-over { color: var(--ui-danger); }
+.cx-usage-budget-bar { height: 7px; border-radius: 99px; background: color-mix(in srgb, var(--ui-text-muted) 22%, transparent); overflow: hidden; }
+.cx-usage-budget-bar > span { display: block; height: 100%; border-radius: 99px; background: var(--ui-control-accent); transition: width 200ms ease; }
+.cx-usage-budget-bar > span.is-warn { background: var(--ui-warning); }
+.cx-usage-budget-bar > span.is-over { background: var(--ui-danger); }
+.cx-usage-budget-empty { margin: 2px 0 0; font-size: 12px; line-height: 1.55; color: var(--ui-text-muted); }
+
+/* Cost pricing modal (portaled inside ModalShell — strictly uses global --ui-* tokens) */
+.cx-usage-pricing-form { display: grid; gap: 16px; color: var(--ui-text); }
+.cx-usage-pricing-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 14px; }
+.cx-usage-pricing-grid label { display: grid; gap: 6px; font-size: 12.5px; font-weight: 630; color: var(--ui-text); }
+.cx-usage-pricing-grid input, .cx-usage-pricing-add input {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  height: var(--ui-control-height);
+  padding: 0 11px;
+  border-radius: var(--ui-control-radius);
+  border: 1px solid var(--ui-control-border);
+  background: var(--ui-control-bg);
+  color: var(--ui-control-text);
+  font: inherit;
+  font-size: 13px;
+  outline: none;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+.cx-usage-pricing-grid input:focus, .cx-usage-pricing-add input:focus {
+  border-color: var(--ui-control-accent);
+  box-shadow: 0 0 0 3px var(--ui-control-focus-ring);
+}
+.cx-usage-pricing-form .cx-page-segmented {
+  display: inline-grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 3px;
+  height: var(--ui-control-height);
+  padding: 3px;
+  box-sizing: border-box;
+  border: 1px solid var(--ui-control-border);
+  border-radius: var(--ui-control-radius);
+  background: var(--ui-control-bg);
+}
+.cx-usage-pricing-form .cx-page-segmented-button {
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ui-text-muted);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 630;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+.cx-usage-pricing-form .cx-page-segmented-button--active {
+  background: var(--ui-accent-soft);
+  color: var(--ui-control-accent);
+}
+.cx-usage-pricing-custom { display: grid; gap: 10px; padding-top: 12px; border-top: 1px solid var(--ui-border-subtle); }
+.cx-usage-pricing-custom h4 { margin: 0; font-size: 13px; font-weight: 700; color: var(--ui-text); }
+.cx-usage-pricing-add { display: grid; grid-template-columns: 1.6fr 0.7fr 0.7fr 0.7fr auto; gap: 8px; align-items: center; }
+.cx-usage-pricing-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.cx-usage-pricing-list li { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--ui-border-subtle); background: var(--ui-control-bg); font-size: 12px; color: var(--ui-text); }
+.cx-usage-pricing-list li span { color: var(--ui-text-muted); flex: 1; }
+.cx-usage-pricing-list li button { border: 0; background: transparent; color: var(--ui-danger); font-size: 12px; font-weight: 600; cursor: pointer; }
+.cx-usage-pricing-error { margin: 0; color: var(--ui-danger); font-size: 12.5px; }
+@media (max-width: 820px) {
+  .cx-usage-cost-strip { grid-template-columns: 1fr; }
+  .cx-usage-pricing-grid { grid-template-columns: 1fr; }
+  .cx-usage-pricing-add { grid-template-columns: 1fr 1fr; }
+}
 
 @keyframes cx-usage-pulse { from { opacity: .4; } to { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .cx-usage-loading-cards > span { animation: none; } }

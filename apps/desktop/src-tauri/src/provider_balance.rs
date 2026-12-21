@@ -418,7 +418,8 @@ fn request_balance(
     // Same fresh-client system/ENV proxy behavior as remote_client. Sub2API
     // retains its saved origin/scheme, including self-hosted HTTP endpoints.
     // Redirects are disabled for every target, so credentials stay at that URL.
-    let client = Client::builder()
+    let policy = crate::network_proxy::effective_global_proxy();
+    let builder = Client::builder()
         .timeout(if target.vendor == Vendor::Sub2Api {
             SUB2API_TIMEOUT
         } else {
@@ -426,9 +427,15 @@ fn request_balance(
         })
         .user_agent("Codex-X")
         .https_only(target.endpoint.scheme() == "https")
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|_| "network_error")?;
+        .redirect(reqwest::redirect::Policy::none());
+    let client = crate::network_proxy::apply_blocking_proxy(
+        builder,
+        &policy,
+        Some(target.endpoint.as_str()),
+    )
+    .map_err(|_| "network_error")?
+    .build()
+    .map_err(|_| "network_error")?;
     let payload = json_request(&client, target.endpoint.as_str(), key)?;
     let mut kind = "balance";
     let balances = match target.vendor {

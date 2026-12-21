@@ -53,7 +53,7 @@
   border-radius: 10px;
   color: var(--cx-preset-text);
   background: var(--cx-preset-surface);
-  transition: none;
+  transition: background-color 120ms ease, border-color 120ms ease;
 }
 
 .cx-preset-radio:not(:disabled) + .cx-preset-card:hover {

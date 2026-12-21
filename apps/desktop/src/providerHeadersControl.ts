@@ -114,8 +114,17 @@ export function createProviderHeadersControl(options: Options) {
     else if (!dirty) await read(text);
   }
 
+  async function reset(configText: string) {
+    if (disposed) return;
+    dirty = false;
+    published = null;
+    source = null;
+    await load(configText);
+  }
+
   return {
     load,
+    reset,
     changeRows,
     retry,
     dispose() { disposed = true; ++request; },

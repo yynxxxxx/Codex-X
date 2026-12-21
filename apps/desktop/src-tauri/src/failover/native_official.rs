@@ -194,6 +194,7 @@ pub(crate) fn route_for_current(dir: &Path) -> Result<Option<ProxyRoute>> {
             codex_dir: dir.to_path_buf(),
             profile_id,
         }),
+        proxy: crate::network_proxy::effective_global_proxy(),
     }))
 }
 

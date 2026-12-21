@@ -13,6 +13,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+mod agent_center;
 mod app_db;
 mod app_update;
 mod app_update_channel;
@@ -23,15 +24,19 @@ mod config_health;
 mod config_migration;
 mod constants;
 mod context_config;
+mod deep_link;
 mod desktop_lifecycle;
+mod encrypted_sync;
 mod error;
 mod failover;
 mod file_io;
 mod live_config;
+mod network_proxy;
 mod official_model_draft;
 mod official_models;
 mod paths;
 mod platform;
+mod project_workspaces;
 mod prompts;
 mod provider_balance;
 mod providers;
@@ -66,12 +71,12 @@ use paths::home_dir;
 use prompts::{
     agents_path, builtin_prompt_content, builtin_prompt_detail_inner, builtin_prompt_status_inner,
     bundled_prompt_meta, delete_prompt_inner, get_saved_prompt_inner,
-    install_managed_agents_block_in_content, list_saved_prompts_inner, managed_agents_bounds,
-    normalize_prompt_filename, prompt_template_key_for_instruction,
-    refresh_builtin_prompts_with_active, remember_current_instruction_prompt,
-    remove_managed_agents_block_from_content, resolve_instruction_path,
-    save_builtin_prompt_override_inner, save_prompt_inner, BuiltinPromptDetail,
-    BuiltinPromptStatus, SavedPrompt,
+    install_managed_agents_block_in_content, install_managed_agents_composed_block_in_content,
+    list_saved_prompts_inner, managed_agents_bounds, normalize_prompt_filename,
+    prompt_template_key_for_instruction, refresh_builtin_prompts_with_active,
+    remember_current_instruction_prompt, remove_managed_agents_block_from_content,
+    resolve_instruction_path, save_builtin_prompt_override_inner, save_prompt_inner,
+    BuiltinPromptDetail, BuiltinPromptStatus, SavedPrompt,
 };
 #[cfg(test)]
 use prompts::{
@@ -83,9 +88,11 @@ use prompts::{
 };
 use providers::official_profiles::{
     delete_official_profile_inner, duplicate_official_profile_inner, get_official_profile_inner,
-    list_official_profiles_inner, save_official_profile_inner, switch_official_profile_inner,
-    OfficialProfileActionResult, OfficialProfileDetail, OfficialProfileInput,
-    OfficialProfileSummary,
+    import_official_profiles_inner, list_official_profiles_inner,
+    preview_official_profiles_import_inner, save_official_profile_inner,
+    switch_official_profile_inner, OfficialProfileActionResult, OfficialProfileBatchImportResult,
+    OfficialProfileDetail, OfficialProfileImportCandidate, OfficialProfileImportPreview,
+    OfficialProfileInput, OfficialProfileSummary,
 };
 #[cfg(test)]
 use providers::{
@@ -209,19 +216,34 @@ pub(crate) fn now_rfc3339() -> String {
     Local::now().to_rfc3339()
 }
 
-fn active_remote_builtin_prompt_id(config_dir: Option<String>) -> Option<String> {
-    let codex_dir = resolve_codex_dir(config_dir).ok()?;
-    let state = build_state_after_migration(codex_dir).ok()?;
-    let template_key = state.instruction_template_key.as_deref()?;
-    let id = template_key.strip_prefix("builtin:")?.trim();
-    if id.is_empty() || bundled_prompt_meta(id).is_some() {
-        return None;
+fn active_remote_builtin_prompt_ids(config_dir: Option<String>) -> std::collections::HashSet<String> {
+    let mut ids = std::collections::HashSet::new();
+    let Ok(codex_dir) = resolve_codex_dir(config_dir) else {
+        return ids;
+    };
+    let Ok(state) = build_state_after_migration(codex_dir) else {
+        return ids;
+    };
+    let mut all_keys: Vec<&str> = state
+        .instruction_template_keys
+        .iter()
+        .map(String::as_str)
+        .collect();
+    if let Some(key) = state.instruction_template_key.as_deref() {
+        all_keys.push(key);
     }
-    Some(id.to_string())
+    for key in all_keys {
+        if let Some(id) = key.strip_prefix("builtin:").map(str::trim) {
+            if !id.is_empty() && bundled_prompt_meta(id).is_none() {
+                ids.insert(id.to_string());
+            }
+        }
+    }
+    ids
 }
 
 fn refresh_builtin_prompts_inner(config_dir: Option<String>) -> Result<Vec<BuiltinPromptStatus>> {
-    refresh_builtin_prompts_with_active(|| active_remote_builtin_prompt_id(config_dir))
+    refresh_builtin_prompts_with_active(|| active_remote_builtin_prompt_ids(config_dir))
 }
 pub(crate) fn sanitize_id(input: &str) -> String {
     let mut out = String::new();
@@ -881,6 +903,31 @@ fn enable_prompt_content_inner(
     injection_mode: PromptInjectionMode,
     action: &str,
 ) -> Result<ActionResult> {
+    enable_prompt_content_with_keys_inner(
+        config_dir,
+        filename,
+        content,
+        template_key,
+        None,
+        title,
+        content_source,
+        injection_mode,
+        action,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn enable_prompt_content_with_keys_inner(
+    config_dir: Option<String>,
+    filename: &str,
+    content: &str,
+    template_key: &str,
+    composed_keys: Option<&[String]>,
+    title: &str,
+    content_source: &str,
+    injection_mode: PromptInjectionMode,
+    action: &str,
+) -> Result<ActionResult> {
     if filename.trim().is_empty()
         || !filename.to_ascii_lowercase().ends_with(".md")
         || filename.contains('/')
@@ -920,10 +967,21 @@ fn enable_prompt_content_inner(
                 doc["model_instructions_file"] = value(format!("./{filename}"));
                 let prompt_path = codex_dir.join(filename);
                 let prompt_before = read_file_snapshot(&prompt_path)?;
+                let file_payload = if let Some(keys) = composed_keys.filter(|k| k.len() > 1) {
+                    let keys_json = serde_json::to_string(keys)
+                        .map_err(|e| CodexxError::Config(format!("序列化组合标识失败: {e}")))?;
+                    format!(
+                        "{} {keys_json} -->\n\n{}",
+                        constants::AGENTS_TEMPLATES_PREFIX,
+                        content.trim()
+                    )
+                } else {
+                    content.to_string()
+                };
                 changes.push(apply_file_change(
                     &prompt_path,
                     prompt_before,
-                    Some(content.as_bytes().to_vec()),
+                    Some(file_payload.into_bytes()),
                 )?);
                 changes.push(apply_file_change(
                     &cfg,
@@ -936,8 +994,11 @@ fn enable_prompt_content_inner(
                 changes.push(apply_file_change(&agents, agents_before, next_agents)?);
             }
             PromptInjectionMode::Append => {
-                let next_agents =
-                    install_managed_agents_block_in_content(&agents_text, template_key, content)?;
+                let next_agents = if let Some(keys) = composed_keys.filter(|k| k.len() > 1) {
+                    install_managed_agents_composed_block_in_content(&agents_text, keys, content)?
+                } else {
+                    install_managed_agents_block_in_content(&agents_text, template_key, content)?
+                };
                 changes.push(apply_file_change(
                     &agents,
                     agents_before,
@@ -1039,6 +1100,13 @@ async fn save_provider_order(
     })
     .await
     .map_err(|error| CodexxError::Config(format!("保存供应商排序失败: {error}")))?
+}
+
+pub(crate) fn finish_provider_selection_for_tray(
+    result: ActionResult,
+    provider_id: String,
+) -> ActionResult {
+    finish_provider_selection(result, ActiveProviderSelectionUpdate::Set(provider_id))
 }
 
 enum ActiveProviderSelectionUpdate {
@@ -1273,10 +1341,16 @@ async fn save_active_provider(
 #[tauri::command]
 async fn delete_saved_provider(id: String, config_dir: Option<String>) -> Result<()> {
     tauri::async_runtime::spawn_blocking(move || {
-        delete_saved_provider_inner(id.trim(), config_dir)?;
-        failover::refresh_saved_routes().map_err(|error| {
+        let trimmed = id.trim().to_string();
+        delete_saved_provider_inner(&trimmed, config_dir)?;
+        if let Ok(conn) = open_db() {
+            let _ = network_proxy::delete_provider_proxy_override_on_connection(&conn, &trimmed);
+        }
+        let refresh = failover::refresh_saved_routes().map_err(|error| {
             CodexxError::Config(format!("供应商已删除，但自动切换状态更新失败：{error}"))
-        })
+        });
+        desktop_lifecycle::refresh_system_tray_async();
+        refresh
     })
     .await
     .map_err(|e| CodexxError::Config(format!("删除供应商失败: {e}")))?
@@ -1526,6 +1600,191 @@ async fn enable_instruction(
     .map_err(|e| CodexxError::Config(format!("启用指令提示词失败: {e}")))?
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PromptCompositionItem {
+    key: String,
+    title: String,
+    content_source: String,
+    chars: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PromptCompositionPreview {
+    keys: Vec<String>,
+    items: Vec<PromptCompositionItem>,
+    merged_content: String,
+    total_chars: usize,
+    estimated_tokens: usize,
+}
+
+type ResolvedPromptPart = (String, String, String, String);
+
+fn resolve_prompt_composition_inner(
+    template_keys: Vec<String>,
+) -> Result<(PromptCompositionPreview, Vec<ResolvedPromptPart>)> {
+    let mut deduped = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for raw in template_keys {
+        let key = raw.trim().to_string();
+        if key.is_empty() || key.contains("-->") {
+            return Err(CodexxError::Config("包含无效的提示词组合标识".into()));
+        }
+        if seen.insert(key.clone()) {
+            deduped.push(key);
+        }
+    }
+    if deduped.is_empty() {
+        return Err(CodexxError::Config("请至少选择一条提示词参与组合".into()));
+    }
+    if deduped.len() > 16 {
+        return Err(CodexxError::Config("单次组合最多支持 16 条提示词".into()));
+    }
+
+    let mut items = Vec::with_capacity(deduped.len());
+    let mut resolved_parts = Vec::with_capacity(deduped.len());
+    let mut sections = Vec::with_capacity(deduped.len());
+
+    for key in &deduped {
+        if let Some(id) = key.strip_prefix("builtin:") {
+            let (filename, _relative, content, content_source) = builtin_prompt_content(id)?;
+            let title = bundled_prompt_meta(id)
+                .map(|m| m.title.to_string())
+                .unwrap_or_else(|| filename.clone());
+            let trimmed = content.trim().to_string();
+            items.push(PromptCompositionItem {
+                key: key.clone(),
+                title: title.clone(),
+                content_source: content_source.clone(),
+                chars: trimmed.chars().count(),
+            });
+            sections.push(trimmed.clone());
+            resolved_parts.push((filename, trimmed, title, content_source));
+        } else if let Some(id) = key.strip_prefix("saved:") {
+            let prompt = get_saved_prompt_inner(id)?;
+            let trimmed = prompt.content.trim().to_string();
+            items.push(PromptCompositionItem {
+                key: key.clone(),
+                title: prompt.title.clone(),
+                content_source: "custom".to_string(),
+                chars: trimmed.chars().count(),
+            });
+            sections.push(trimmed.clone());
+            resolved_parts.push((
+                prompt.filename,
+                trimmed,
+                prompt.title,
+                "custom".to_string(),
+            ));
+        } else {
+            return Err(CodexxError::Config(format!("不支持的提示词标识：{key}")));
+        }
+    }
+
+    let merged_content = sections.join("\n\n---\n\n");
+    let total_chars = merged_content.chars().count();
+    let estimated_tokens = (total_chars as f64 / 3.2).ceil() as usize;
+    Ok((
+        PromptCompositionPreview {
+            keys: deduped,
+            items,
+            merged_content,
+            total_chars,
+            estimated_tokens,
+        },
+        resolved_parts,
+    ))
+}
+
+fn apply_prompt_composition_inner(
+    config_dir: Option<String>,
+    template_keys: Vec<String>,
+    injection_mode: Option<String>,
+) -> Result<ActionResult> {
+    if template_keys.iter().all(|key| key.trim().is_empty()) {
+        return disable_instruction_inner(config_dir, Some(true));
+    }
+    let mode = PromptInjectionMode::parse(injection_mode.as_deref())?;
+    let (preview, parts) = resolve_prompt_composition_inner(template_keys)?;
+    if preview.keys.len() == 1 {
+        let (filename, content, title, content_source) = &parts[0];
+        return enable_prompt_content_inner(
+            config_dir,
+            filename,
+            content,
+            &preview.keys[0],
+            title,
+            content_source,
+            mode,
+            "enable-composed-prompt",
+        );
+    }
+    let summary_title = format!("组合提示词（{} 条）", preview.keys.len());
+    enable_prompt_content_with_keys_inner(
+        config_dir,
+        constants::INSTRUCTION_COMPOSED_FILENAME,
+        &preview.merged_content,
+        "composed",
+        Some(&preview.keys),
+        &summary_title,
+        "composed",
+        mode,
+        "enable-composed-prompt",
+    )
+}
+
+#[tauri::command]
+async fn preview_prompt_composition(
+    template_keys: Vec<String>,
+) -> Result<PromptCompositionPreview> {
+    tauri::async_runtime::spawn_blocking(move || {
+        resolve_prompt_composition_inner(template_keys).map(|(preview, _)| preview)
+    })
+    .await
+    .map_err(|e| CodexxError::Config(format!("生成提示词组合预览失败: {e}")))?
+}
+
+#[tauri::command]
+async fn apply_prompt_composition(
+    config_dir: Option<String>,
+    template_keys: Vec<String>,
+    injection_mode: Option<String>,
+) -> Result<ActionResult> {
+    tauri::async_runtime::spawn_blocking(move || {
+        apply_prompt_composition_inner(config_dir, template_keys, injection_mode)
+    })
+    .await
+    .map_err(|e| CodexxError::Config(format!("应用组合提示词失败: {e}")))?
+}
+
+#[tauri::command]
+async fn preview_official_profiles_import(
+    config_dir: Option<String>,
+    items: Vec<OfficialProfileImportCandidate>,
+) -> Result<OfficialProfileImportPreview> {
+    tauri::async_runtime::spawn_blocking(move || {
+        preview_official_profiles_import_inner(config_dir, items)
+    })
+    .await
+    .map_err(|e| CodexxError::Config(format!("预览批量导入官方账号失败: {e}")))?
+}
+
+#[tauri::command]
+async fn import_official_profiles(
+    config_dir: Option<String>,
+    items: Vec<OfficialProfileImportCandidate>,
+    on_duplicate: Option<String>,
+) -> Result<OfficialProfileBatchImportResult> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let result = import_official_profiles_inner(config_dir, items, on_duplicate)?;
+        desktop_lifecycle::refresh_system_tray_async();
+        Ok(result)
+    })
+    .await
+    .map_err(|e| CodexxError::Config(format!("批量导入官方账号失败: {e}")))?
+}
+
 #[tauri::command]
 async fn enable_instruction_template(
     config_dir: Option<String>,
@@ -1710,16 +1969,27 @@ async fn test_provider_connection(
     api_key: Option<String>,
     upstream_api: Option<String>,
     config_text: Option<String>,
+    proxy_mode: Option<String>,
+    proxy_url: Option<String>,
+    provider_id: Option<String>,
 ) -> Result<ProviderConnectionResult> {
     tauri::async_runtime::spawn_blocking(move || {
-        if upstream_api.is_none() && config_text.is_none() {
+        if upstream_api.is_none()
+            && config_text.is_none()
+            && proxy_mode.is_none()
+            && proxy_url.is_none()
+            && provider_id.is_none()
+        {
             test_provider_connection_inner(base_url, api_key)
         } else {
-            providers::test_provider_connection_with_protocol_inner(
+            providers::test_provider_connection_with_options_inner(
                 base_url,
                 api_key,
                 upstream_api,
                 config_text,
+                proxy_mode,
+                proxy_url,
+                provider_id,
             )
         }
     })
@@ -1733,21 +2003,293 @@ async fn fetch_provider_models(
     api_key: Option<String>,
     upstream_api: Option<String>,
     config_text: Option<String>,
+    proxy_mode: Option<String>,
+    proxy_url: Option<String>,
+    provider_id: Option<String>,
 ) -> Result<ProviderModelsResult> {
     tauri::async_runtime::spawn_blocking(move || {
-        if upstream_api.is_none() && config_text.is_none() {
+        if upstream_api.is_none()
+            && config_text.is_none()
+            && proxy_mode.is_none()
+            && proxy_url.is_none()
+            && provider_id.is_none()
+        {
             fetch_provider_models_inner(base_url, api_key)
         } else {
-            providers::fetch_provider_models_with_protocol_inner(
+            providers::fetch_provider_models_with_options_inner(
                 base_url,
                 api_key,
                 upstream_api,
                 config_text,
+                proxy_mode,
+                proxy_url,
+                provider_id,
             )
         }
     })
     .await
     .map_err(|e| CodexxError::Config(format!("获取模型列表失败: {e}")))?
+}
+
+#[tauri::command]
+async fn get_network_proxy_settings() -> Result<network_proxy::NetworkProxySettings> {
+    tauri::async_runtime::spawn_blocking(network_proxy::get_network_proxy_settings_inner)
+        .await
+        .map_err(|e| CodexxError::Config(format!("读取代理设置失败: {e}")))?
+}
+
+#[tauri::command]
+async fn save_global_proxy_settings(
+    mode: network_proxy::GlobalProxyMode,
+    url: Option<String>,
+) -> Result<network_proxy::NetworkProxySettings> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let saved = network_proxy::save_global_proxy_settings_inner(mode, url)?;
+        let _ = failover::refresh_saved_routes();
+        Ok(saved)
+    })
+    .await
+    .map_err(|e| CodexxError::Config(format!("保存全局代理失败: {e}")))?
+}
+
+#[tauri::command]
+async fn save_provider_proxy_override(
+    provider_id: String,
+    mode: network_proxy::ProviderProxyMode,
+    url: Option<String>,
+) -> Result<network_proxy::NetworkProxySettings> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let saved = network_proxy::save_provider_proxy_override_inner(provider_id, mode, url)?;
+        let _ = failover::refresh_saved_routes();
+        Ok(saved)
+    })
+    .await
+    .map_err(|e| CodexxError::Config(format!("保存供应商代理覆盖失败: {e}")))?
+}
+
+#[tauri::command]
+async fn get_usage_pricing_settings() -> Result<usage::UsagePricingSettings> {
+    tauri::async_runtime::spawn_blocking(usage::get_usage_pricing_settings_inner)
+        .await
+        .map_err(|e| CodexxError::Config(format!("读取用量单价设置失败: {e}")))?
+}
+
+#[tauri::command]
+async fn save_usage_pricing_settings(
+    settings: usage::UsagePricingSettings,
+) -> Result<usage::UsagePricingSettings> {
+    tauri::async_runtime::spawn_blocking(move || usage::save_usage_pricing_settings_inner(settings))
+        .await
+        .map_err(|e| CodexxError::Config(format!("保存用量单价设置失败: {e}")))?
+}
+
+#[tauri::command]
+async fn test_failover_queue(
+    config_dir: Option<String>,
+    provider_ids: Option<Vec<String>>,
+) -> Result<Vec<failover::QueuePreflightItem>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        failover::test_queue_preflight(config_dir, provider_ids)
+    })
+    .await
+    .map_err(|e| CodexxError::Config(format!("故障转移队列预检失败: {e}")))?
+}
+
+#[tauri::command]
+async fn test_outbound_proxy(
+    mode: network_proxy::GlobalProxyMode,
+    url: Option<String>,
+    target_url: Option<String>,
+) -> Result<network_proxy::ProxyTestResult> {
+    tauri::async_runtime::spawn_blocking(move || {
+        network_proxy::test_outbound_proxy_inner(mode, url, target_url)
+    })
+    .await
+    .map_err(|e| CodexxError::Config(format!("代理连通性测试失败: {e}")))?
+}
+
+#[tauri::command]
+async fn get_agent_center_state(config_dir: Option<String>) -> Result<agent_center::AgentCenterState> {
+    tauri::async_runtime::spawn_blocking(move || {
+        agent_center::get_agent_center_state_inner(config_dir)
+    })
+    .await
+    .map_err(|e| CodexxError::Config(format!("读取 Agent 中心状态失败: {e}")))?
+}
+
+#[tauri::command]
+async fn save_agent_runtime_settings(
+    config_dir: Option<String>,
+    input: agent_center::AgentRuntimeSettingsInput,
+) -> Result<agent_center::AgentCenterState> {
+    tauri::async_runtime::spawn_blocking(move || {
+        agent_center::save_agent_runtime_settings_inner(config_dir, input)
+    })
+    .await
+    .map_err(|e| CodexxError::Config(format!("保存 Agent 安全与并发设置失败: {e}")))?
+}
+
+#[tauri::command]
+async fn save_custom_agent(
+    config_dir: Option<String>,
+    input: agent_center::CustomAgentInput,
+) -> Result<agent_center::AgentCenterState> {
+    tauri::async_runtime::spawn_blocking(move || {
+        agent_center::save_custom_agent_inner(config_dir, input)
+    })
+    .await
+    .map_err(|e| CodexxError::Config(format!("保存自定义 Subagent 失败: {e}")))?
+}
+
+#[tauri::command]
+async fn delete_custom_agent(
+    config_dir: Option<String>,
+    id: String,
+) -> Result<agent_center::AgentCenterState> {
+    tauri::async_runtime::spawn_blocking(move || {
+        agent_center::delete_custom_agent_inner(config_dir, id)
+    })
+    .await
+    .map_err(|e| CodexxError::Config(format!("删除自定义 Subagent 失败: {e}")))?
+}
+
+#[tauri::command]
+async fn toggle_codex_plugin(
+    config_dir: Option<String>,
+    plugin_id: String,
+    enabled: bool,
+) -> Result<agent_center::AgentCenterState> {
+    tauri::async_runtime::spawn_blocking(move || {
+        agent_center::toggle_codex_plugin_inner(config_dir, plugin_id, enabled)
+    })
+    .await
+    .map_err(|e| CodexxError::Config(format!("切换 Codex 插件状态失败: {e}")))?
+}
+
+#[tauri::command]
+async fn list_project_workspaces() -> Result<Vec<project_workspaces::ProjectWorkspaceSummary>> {
+    tauri::async_runtime::spawn_blocking(project_workspaces::list_project_workspaces_inner)
+        .await
+        .map_err(|e| CodexxError::Config(format!("读取项目工作区列表失败: {e}")))?
+}
+
+#[tauri::command]
+async fn pick_project_workspace_dir(window: tauri::Window) -> Result<Option<String>> {
+    let picked = rfd::AsyncFileDialog::new()
+        .set_title("选择项目文件夹")
+        .set_parent(&window)
+        .pick_folder()
+        .await;
+    Ok(picked.map(|folder| folder.path().display().to_string()))
+}
+
+#[tauri::command]
+async fn add_project_workspace(
+    path: String,
+    label: Option<String>,
+) -> Result<project_workspaces::ProjectWorkspaceDetail> {
+    tauri::async_runtime::spawn_blocking(move || {
+        project_workspaces::add_project_workspace_inner(path, label)
+    })
+    .await
+    .map_err(|e| CodexxError::Config(format!("添加项目工作区失败: {e}")))?
+}
+
+#[tauri::command]
+async fn remove_project_workspace(path: String) -> Result<()> {
+    tauri::async_runtime::spawn_blocking(move || {
+        project_workspaces::remove_project_workspace_inner(path)
+    })
+    .await
+    .map_err(|e| CodexxError::Config(format!("移除项目工作区失败: {e}")))?
+}
+
+#[tauri::command]
+async fn get_project_workspace_detail(
+    path: String,
+) -> Result<project_workspaces::ProjectWorkspaceDetail> {
+    tauri::async_runtime::spawn_blocking(move || {
+        project_workspaces::get_project_workspace_detail_inner(path)
+    })
+    .await
+    .map_err(|e| CodexxError::Config(format!("读取项目工作区配置失败: {e}")))?
+}
+
+#[tauri::command]
+async fn save_project_workspace_config(
+    input: project_workspaces::SaveProjectWorkspaceInput,
+) -> Result<project_workspaces::ProjectWorkspaceDetail> {
+    tauri::async_runtime::spawn_blocking(move || {
+        project_workspaces::save_project_workspace_config_inner(input)
+    })
+    .await
+    .map_err(|e| CodexxError::Config(format!("保存项目工作区配置失败: {e}")))?
+}
+
+#[tauri::command]
+async fn discover_online_skills(
+    config_dir: Option<String>,
+    query: Option<String>,
+    repo: Option<String>,
+    repo_branch: Option<String>,
+    repo_stars: Option<u64>,
+) -> Result<skills_mcp::OnlineSkillsCatalog> {
+    tauri::async_runtime::spawn_blocking(move || {
+        skills_mcp::discover_online_skills_inner(config_dir, query, repo, repo_branch, repo_stars)
+    })
+    .await
+    .map_err(|e| CodexxError::Config(format!("发现线上 Skills 失败: {e}")))?
+}
+
+#[tauri::command]
+async fn install_online_skill(
+    config_dir: Option<String>,
+    repo_owner: String,
+    repo_name: String,
+    repo_branch: Option<String>,
+    subpath: String,
+    directory: Option<String>,
+) -> Result<SkillsMcpActionResult> {
+    tauri::async_runtime::spawn_blocking(move || {
+        skills_mcp::install_online_skill_inner(
+            config_dir,
+            repo_owner,
+            repo_name,
+            repo_branch,
+            subpath,
+            directory,
+        )
+    })
+    .await
+    .map_err(|e| CodexxError::Config(format!("安装线上 Skill 失败: {e}")))?
+}
+
+#[tauri::command]
+fn take_pending_deep_links() -> Vec<String> {
+    deep_link::take_pending_deep_links_inner()
+}
+
+#[tauri::command]
+fn parse_deep_link(url: String) -> Result<deep_link::DeepLinkProviderPayload> {
+    deep_link::parse_deep_link_inner(url)
+}
+
+#[tauri::command]
+async fn build_provider_deep_link(
+    provider_id: String,
+    include_api_key: Option<bool>,
+) -> Result<String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        deep_link::build_provider_deep_link_inner(provider_id, include_api_key.unwrap_or(false))
+    })
+    .await
+    .map_err(|e| CodexxError::Config(format!("生成分享深链失败: {e}")))?
+}
+
+#[tauri::command]
+async fn sync_tray_state(lang: Option<String>, config_dir: Option<String>) -> Result<()> {
+    desktop_lifecycle::update_tray_context(lang, config_dir);
+    Ok(())
 }
 
 #[tauri::command]
@@ -1976,12 +2518,15 @@ pub fn run() {
     let app = tauri::Builder::default()
         // This must remain the first plugin so a second launch cannot initialize
         // another tray or start concurrent configuration work.
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             desktop_lifecycle::restore_main_window(app);
+            deep_link::enqueue_deep_links(Some(app), args);
         }))
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
+            let startup_links: Vec<String> = std::env::args().skip(1).collect();
+            deep_link::enqueue_deep_links(None, startup_links);
             desktop_lifecycle::setup_system_tray(app)?;
             failover::attach_app_handle(app.handle().clone());
             if let Err(error) = failover::initialize() {
@@ -1991,6 +2536,7 @@ pub fn run() {
                     &error.to_string(),
                 );
             }
+            desktop_lifecycle::refresh_system_tray_async();
             Ok(())
         })
         .on_window_event(desktop_lifecycle::handle_window_event)
@@ -2010,6 +2556,15 @@ pub fn run() {
             transfers::import_skills_mcp_archive,
             transfers::export_skills_mcp_archive,
             transfers::export_codex_sessions,
+            transfers::export_encrypted_sync_bundle,
+            transfers::pick_encrypted_sync_file,
+            transfers::preview_encrypted_sync_bundle,
+            transfers::import_encrypted_sync_bundle,
+            discover_online_skills,
+            install_online_skill,
+            take_pending_deep_links,
+            parse_deep_link,
+            build_provider_deep_link,
             check_skill_updates,
             get_startup_diagnostics,
             check_codex_config,
@@ -2045,9 +2600,12 @@ pub fn run() {
             duplicate_provider,
             update_codex_context_window,
             get_usage_statistics,
+            get_usage_pricing_settings,
+            save_usage_pricing_settings,
             get_provider_failover,
             save_provider_failover,
             reset_provider_failover_health,
+            test_failover_queue,
             save_active_provider,
             activate_saved_provider,
             delete_saved_provider,
@@ -2058,6 +2616,8 @@ pub fn run() {
             inspect_official_model_draft,
             switch_official_provider,
             list_official_profiles,
+            preview_official_profiles_import,
+            import_official_profiles,
             get_official_profile,
             get_official_profile_quota,
             get_official_profile_reset_credits,
@@ -2069,12 +2629,30 @@ pub fn run() {
             save_official_config,
             enable_instruction,
             enable_instruction_template,
+            preview_prompt_composition,
+            apply_prompt_composition,
             disable_instruction,
             disable_external_instruction,
             switch_provider,
             save_provider_toml_config,
             test_provider_connection,
             fetch_provider_models,
+            get_network_proxy_settings,
+            save_global_proxy_settings,
+            save_provider_proxy_override,
+            test_outbound_proxy,
+            sync_tray_state,
+            get_agent_center_state,
+            save_agent_runtime_settings,
+            save_custom_agent,
+            delete_custom_agent,
+            toggle_codex_plugin,
+            list_project_workspaces,
+            pick_project_workspace_dir,
+            add_project_workspace,
+            remove_project_workspace,
+            get_project_workspace_detail,
+            save_project_workspace_config,
             list_backups,
             restore_backup,
             open_url,

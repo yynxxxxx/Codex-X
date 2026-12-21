@@ -2060,6 +2060,131 @@ pub(crate) fn get_usage_statistics_inner(
     )
 }
 
+const USAGE_PRICING_SETTING_KEY: &str = "usage_pricing_budget";
+const MAX_CUSTOM_MODEL_PRICES: usize = 64;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ModelPriceOverride {
+    pub(crate) input_per_million: f64,
+    pub(crate) cached_input_per_million: f64,
+    pub(crate) output_per_million: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct UsagePricingSettings {
+    pub(crate) currency: String,
+    pub(crate) exchange_rate: f64,
+    pub(crate) discount_multiplier: f64,
+    pub(crate) daily_budget_usd: Option<f64>,
+    pub(crate) monthly_budget_usd: Option<f64>,
+    #[serde(default)]
+    pub(crate) custom_models: BTreeMap<String, ModelPriceOverride>,
+}
+
+impl Default for UsagePricingSettings {
+    fn default() -> Self {
+        Self {
+            currency: "USD".to_owned(),
+            exchange_rate: 7.25,
+            discount_multiplier: 1.0,
+            daily_budget_usd: None,
+            monthly_budget_usd: None,
+            custom_models: BTreeMap::new(),
+        }
+    }
+}
+
+fn validate_usage_pricing_settings(mut settings: UsagePricingSettings) -> Result<UsagePricingSettings> {
+    let currency = settings.currency.trim().to_ascii_uppercase();
+    if !matches!(currency.as_str(), "USD" | "CNY") {
+        return Err(CodexxError::Config("币种仅支持 USD 或 CNY".into()));
+    }
+    settings.currency = currency;
+    if !settings.exchange_rate.is_finite() || !(0.1..=100.0).contains(&settings.exchange_rate) {
+        return Err(CodexxError::Config("汇率须在 0.1 到 100 之间".into()));
+    }
+    if !settings.discount_multiplier.is_finite()
+        || !(0.01..=10.0).contains(&settings.discount_multiplier)
+    {
+        return Err(CodexxError::Config("折扣倍率须在 0.01 到 10 之间".into()));
+    }
+    for (label, value) in [
+        ("每日预算", &mut settings.daily_budget_usd),
+        ("每月预算", &mut settings.monthly_budget_usd),
+    ] {
+        if let Some(budget) = *value {
+            if !budget.is_finite() || budget < 0.0 || budget > 1_000_000.0 {
+                return Err(CodexxError::Config(format!("{label}数值无效")));
+            }
+            if budget == 0.0 {
+                *value = None;
+            }
+        }
+    }
+    if settings.custom_models.len() > MAX_CUSTOM_MODEL_PRICES {
+        return Err(CodexxError::Config(format!(
+            "自定义模型价格最多支持 {MAX_CUSTOM_MODEL_PRICES} 项"
+        )));
+    }
+    let mut cleaned = BTreeMap::new();
+    for (name, price) in settings.custom_models {
+        let trimmed = name.trim();
+        if trimmed.is_empty() || trimmed.len() > 160 {
+            continue;
+        }
+        if !price.input_per_million.is_finite()
+            || !price.cached_input_per_million.is_finite()
+            || !price.output_per_million.is_finite()
+            || price.input_per_million < 0.0
+            || price.cached_input_per_million < 0.0
+            || price.output_per_million < 0.0
+            || price.input_per_million > 10_000.0
+            || price.cached_input_per_million > 10_000.0
+            || price.output_per_million > 10_000.0
+        {
+            return Err(CodexxError::Config(format!(
+                "模型 {trimmed} 的单价须为 0 到 10000 之间的有效数字"
+            )));
+        }
+        cleaned.insert(trimmed.to_owned(), price);
+    }
+    settings.custom_models = cleaned;
+    Ok(settings)
+}
+
+pub(crate) fn get_usage_pricing_settings_inner() -> Result<UsagePricingSettings> {
+    let conn = crate::app_db::open()?;
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT value_json FROM app_settings WHERE key = ?1",
+            [USAGE_PRICING_SETTING_KEY],
+            |row| row.get(0),
+        )
+        .ok();
+    match raw {
+        Some(json) => Ok(serde_json::from_str(&json).unwrap_or_default()),
+        None => Ok(UsagePricingSettings::default()),
+    }
+}
+
+pub(crate) fn save_usage_pricing_settings_inner(
+    settings: UsagePricingSettings,
+) -> Result<UsagePricingSettings> {
+    let validated = validate_usage_pricing_settings(settings)?;
+    let payload = serde_json::to_string(&validated)
+        .map_err(|e| CodexxError::Config(format!("序列化用量单价配置失败: {e}")))?;
+    let conn = crate::app_db::open()?;
+    conn.execute(
+        "INSERT INTO app_settings (key, value_json, updated_at) VALUES (?1, ?2, ?3)
+         ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at",
+        rusqlite::params![USAGE_PRICING_SETTING_KEY, payload, crate::now_rfc3339()],
+    )
+    .map_err(|e| CodexxError::Database(format!("保存用量单价配置失败: {e}")))?;
+    Ok(validated)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2067,6 +2192,39 @@ mod tests {
     use serde_json::{json, Value};
     use std::io::Write;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn usage_pricing_settings_roundtrip_and_validate() {
+        let _guard = crate::app_db::test_db_guard();
+        let default = get_usage_pricing_settings_inner().expect("default pricing");
+        assert_eq!(default.currency, "USD");
+
+        let mut custom = UsagePricingSettings {
+            currency: "cny".into(),
+            exchange_rate: 7.3,
+            discount_multiplier: 0.5,
+            daily_budget_usd: Some(15.0),
+            monthly_budget_usd: Some(200.0),
+            custom_models: BTreeMap::new(),
+        };
+        custom.custom_models.insert(
+            "gpt-5.4".into(),
+            ModelPriceOverride {
+                input_per_million: 1.0,
+                cached_input_per_million: 0.1,
+                output_per_million: 8.0,
+            },
+        );
+        let saved = save_usage_pricing_settings_inner(custom).expect("save pricing");
+        assert_eq!(saved.currency, "CNY");
+        assert_eq!(get_usage_pricing_settings_inner().unwrap(), saved);
+
+        let invalid = UsagePricingSettings {
+            currency: "EUR".into(),
+            ..UsagePricingSettings::default()
+        };
+        assert!(save_usage_pricing_settings_inner(invalid).is_err());
+    }
 
     struct Fixture {
         dir: PathBuf,

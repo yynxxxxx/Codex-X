@@ -718,6 +718,7 @@ fn provider_config_base_document(codex_dir: &Path) -> Result<DocumentMut> {
                 "marketplaces",
                 "plugins",
                 "projects",
+                "agents",
             ] {
                 if current.get(key).is_none() {
                     if let Some(item) = official

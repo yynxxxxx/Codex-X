@@ -110,7 +110,70 @@
 .cx-failover-save > div:last-child { display: flex; flex: 0 0 auto; gap: 8px; }
 .cx-failover-loading { display: flex; align-items: center; justify-content: center; gap: 10px; min-height: 180px; color: var(--rf-muted); font-size: 14px; }
 .cx-failover-sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); }
+.cx-failover-hero { display: flex; align-items: center; justify-content: space-between; gap: 18px; padding: 18px 20px; border: 1px solid var(--rf-blue-border); border-radius: 13px; background: var(--rf-blue-bg); }
+.cx-failover-hero--active { border-color: var(--rf-green-border); background: var(--rf-green-bg); }
+.cx-failover-hero-copy { min-width: 0; flex: 1; display: grid; gap: 6px; }
+.cx-failover-hero-title { display: flex; align-items: center; flex-wrap: wrap; gap: 9px; color: var(--rf-text); font-size: 15px; }
+.cx-failover-hero-title svg { color: var(--rf-blue); flex: 0 0 auto; }
+.cx-failover-hero--active .cx-failover-hero-title svg { color: var(--rf-green); }
+.cx-failover-hero-copy p { color: var(--rf-muted); font-size: 12.5px; line-height: 1.6; }
+.cx-failover-hero-actions { flex: 0 0 auto; }
+.cx-failover-queue-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.cx-failover-count-pill { color: var(--rf-muted); font-size: 12px; font-variant-numeric: tabular-nums; padding: 4px 8px; border-radius: 6px; background: var(--rf-inset); border: 1px solid var(--rf-border); }
+.cx-failover-drag-handle { display: inline-flex; align-items: center; color: var(--rf-muted); cursor: grab; flex: 0 0 auto; }
+.cx-failover-drag-handle:active { cursor: grabbing; }
+.cx-failover-queue > li.cx-failover-provider--dragover { border-color: var(--rf-blue); border-style: dashed; box-shadow: 0 0 0 2px var(--rf-blue-bg); }
+.cx-failover-preflight { display: inline-flex; align-items: center; padding: 4px 8px; border-radius: 6px; font-size: 11.5px; font-weight: 650; font-variant-numeric: tabular-nums; flex: 0 0 auto; }
+.cx-failover-preflight--ok { color: var(--rf-green); background: var(--rf-green-bg); border: 1px solid var(--rf-green-border); }
+.cx-failover-preflight--fail { color: var(--rf-red); background: var(--rf-red-bg); border: 1px solid var(--rf-red-border); }
+.cx-failover-candidates-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.cx-failover-presets { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; padding: 18px 20px 12px; }
+.cx-failover-preset { display: grid; gap: 6px; align-content: start; padding: 13px 14px; text-align: left; border: 1px solid var(--rf-border); border-radius: 10px; background: var(--rf-inset); color: var(--rf-text); cursor: pointer; transition: border-color 120ms ease, background-color 120ms ease; }
+.cx-failover-preset strong { font-size: 13.5px; font-weight: 700; }
+.cx-failover-preset small { font-size: 12px; color: var(--rf-muted); line-height: 1.5; }
+.cx-failover-preset:hover:not(:disabled) { border-color: var(--rf-blue); }
+.cx-failover-preset--active { border-color: var(--rf-blue); background: var(--rf-blue-bg); box-shadow: 0 0 0 1px var(--rf-blue-border); }
+.cx-failover-advanced-toggle-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 20px 16px; }
+.cx-failover-advanced-toggle { display: inline-flex; align-items: center; gap: 6px; padding: 5px 8px; border: 0; border-radius: 6px; background: transparent; color: var(--rf-muted); font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; }
+.cx-failover-advanced-toggle:hover { color: var(--rf-text); background: var(--rf-inset); }
+.cx-failover-restore-link { border: 0; background: transparent; color: var(--rf-blue); font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; padding: 4px 8px; border-radius: 6px; }
+.cx-failover-restore-link:hover:not(:disabled) { background: var(--rf-blue-bg); }
+.cx-failover-events { border-top: 1px solid var(--rf-border); padding: 16px 20px 18px; display: grid; gap: 10px; }
+.cx-failover-events h5 { font-size: 12.5px; font-weight: 700; color: var(--rf-muted); }
+.cx-failover-events-empty { font-size: 12.5px; color: var(--rf-muted); line-height: 1.6; }
+.cx-failover-event-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+  max-height: 260px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--ui-control-muted) 38%, transparent) transparent;
+}
+.cx-failover-event-list::-webkit-scrollbar { width: 7px; }
+.cx-failover-event-list::-webkit-scrollbar-track { background: transparent; }
+.cx-failover-event-list::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  border-radius: 99px;
+  background: color-mix(in srgb, var(--ui-control-muted) 42%, transparent);
+  background-clip: padding-box;
+}
+.cx-failover-event-list li { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 8px 11px; border-radius: 8px; background: var(--rf-inset); border: 1px solid var(--rf-border); font-size: 12px; }
+.cx-failover-event-badge { padding: 2px 7px; border-radius: 5px; font-size: 11px; font-weight: 700; flex: 0 0 auto; }
+.cx-failover-event-badge--success { color: var(--rf-green); background: var(--rf-green-bg); }
+.cx-failover-event-badge--failover { color: var(--rf-blue); background: var(--rf-blue-bg); }
+.cx-failover-event-badge--error { color: var(--rf-red); background: var(--rf-red-bg); }
+.cx-failover-event-badge--skipped, .cx-failover-event-badge--client_error { color: var(--rf-amber); background: var(--rf-amber-bg); }
+.cx-failover-event-provider { color: var(--rf-text); font-weight: 650; }
+.cx-failover-event-status { padding: 1px 6px; border-radius: 4px; background: var(--rf-surface); border: 1px solid var(--rf-border); font-size: 11px; color: var(--rf-muted); }
+.cx-failover-event-ms { color: var(--rf-muted); font-variant-numeric: tabular-nums; }
+.cx-failover-event-detail { color: var(--rf-muted); flex: 1; min-width: 140px; }
+.cx-failover-event-list time { margin-left: auto; color: var(--rf-muted); font-variant-numeric: tabular-nums; }
 @media (max-width: 850px) {
+  .cx-failover-presets { grid-template-columns: 1fr; }
+  .cx-failover-hero { flex-direction: column; align-items: flex-start; }
   .cx-failover-field-group--recovery .cx-failover-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .cx-failover-queue > li { flex-wrap: wrap; }
   .cx-failover-queue .cx-failover-provider-copy { flex-basis: calc(100% - 52px); }

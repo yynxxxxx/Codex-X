@@ -285,10 +285,21 @@ fn queue_and_tuning_updates_keep_the_endpoint_and_update_all_parameters() {
     assert_eq!(status.settings, settings);
     assert_eq!(fixture.text(), before);
     assert_eq!(status.runtime.providers[0].id, fixture.providers[1].id);
-    let mut bad = status.settings;
-    bad.listen_port = free_port();
+    // Changing to a busy port fails safely without disrupting the running listener or config.toml.
+    let occupied = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut bad = status.settings.clone();
+    bad.listen_port = occupied.local_addr().unwrap().port();
     assert!(save_settings(fixture.scope(), bad).is_err());
     assert_eq!(fixture.text(), before);
+    drop(occupied);
+    // Changing to an available port live-rebinds the listener and updates config.toml seamlessly.
+    let mut rebound = status.settings;
+    let new_port = free_port();
+    rebound.listen_port = new_port;
+    let rebound_status = save_settings(fixture.scope(), rebound).unwrap();
+    assert!(rebound_status.running && rebound_status.takeover_active && rebound_status.auto_failover_active);
+    assert_eq!(rebound_status.settings.listen_port, new_port);
+    assert!(fixture.text().contains(&format!(":{new_port}/v1")));
 }
 
 #[test]

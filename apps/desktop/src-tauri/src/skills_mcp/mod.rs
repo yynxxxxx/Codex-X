@@ -1,6 +1,10 @@
 mod archive;
+mod discovery;
 mod mcp;
 pub(crate) use archive::{export_skills_mcp_archive_inner, install_skill_archive_path_inner};
+pub(crate) use discovery::{
+    discover_online_skills_inner, install_online_skill_inner, OnlineSkillsCatalog,
+};
 mod skills;
 mod types;
 

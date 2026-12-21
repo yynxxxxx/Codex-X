@@ -503,6 +503,7 @@ dependencies = [
  "percent-encoding",
  "reqwest",
  "rfd",
+ "ring",
  "rusqlite",
  "rustls",
  "semver",

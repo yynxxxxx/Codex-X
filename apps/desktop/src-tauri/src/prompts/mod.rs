@@ -8,8 +8,10 @@ pub(crate) use catalog::{
     bundled_prompt_meta, bundled_prompt_metas, refresh_builtin_prompts_with_active,
 };
 pub(crate) use managed_agents::{
-    agents_path, install_managed_agents_block_in_content, managed_agents_bounds,
-    managed_agents_template_key, remove_managed_agents_block_from_content,
+    agents_path, install_managed_agents_block_in_content,
+    install_managed_agents_composed_block_in_content, managed_agents_bounds,
+    managed_agents_template_key, managed_agents_template_keys, parse_composed_template_keys_header,
+    remove_managed_agents_block_from_content,
 };
 #[cfg(test)]
 pub(crate) use managed_agents::{install_managed_agents_block, uninstall_managed_agents_block};
@@ -61,6 +63,9 @@ fn saved_prompt_id_for_filename(filename: &str) -> Result<Option<String>> {
 pub(crate) fn prompt_template_key_for_instruction(value: &str) -> Result<Option<String>> {
     let normalized = value.replace('\\', "/");
     let filename = normalized.rsplit('/').next().unwrap_or(&normalized);
+    if filename.eq_ignore_ascii_case(crate::constants::INSTRUCTION_COMPOSED_FILENAME) {
+        return Ok(Some("composed".to_string()));
+    }
     if let Some(id) = builtin_prompt_id_for_filename(filename)? {
         return Ok(Some(format!("builtin:{id}")));
     }

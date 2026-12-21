@@ -1,5 +1,6 @@
 use crate::constants::{
-    AGENTS_FILENAME, AGENTS_MANAGED_BEGIN, AGENTS_MANAGED_END, AGENTS_TEMPLATE_PREFIX,
+    AGENTS_FILENAME, AGENTS_MANAGED_BEGIN, AGENTS_MANAGED_END, AGENTS_TEMPLATES_PREFIX,
+    AGENTS_TEMPLATE_PREFIX,
 };
 use crate::error::{CodexxError, Result};
 use crate::file_io::read_to_string_if_exists;
@@ -64,6 +65,45 @@ pub(crate) fn install_managed_agents_block_in_content(
     })
 }
 
+pub(crate) fn install_managed_agents_composed_block_in_content(
+    existing: &str,
+    template_keys: &[String],
+    content: &str,
+) -> Result<String> {
+    if template_keys.len() == 1 {
+        return install_managed_agents_block_in_content(existing, &template_keys[0], content);
+    }
+    let keys_json = serde_json::to_string(template_keys)
+        .map_err(|e| CodexxError::Config(format!("序列化组合提示词标识失败: {e}")))?;
+    let (base, _) = remove_managed_agents_block_from_content(existing)?;
+    let managed = format!(
+        "{AGENTS_MANAGED_BEGIN}\n{AGENTS_TEMPLATE_PREFIX} composed -->\n{AGENTS_TEMPLATES_PREFIX} {keys_json} -->\n{}\n{AGENTS_MANAGED_END}",
+        content.trim()
+    );
+    Ok(if base.trim().is_empty() {
+        format!("{managed}\n")
+    } else {
+        format!("{}\n\n{managed}\n", base.trim_end())
+    })
+}
+
+pub(crate) fn parse_composed_template_keys_header(content: &str) -> Option<Vec<String>> {
+    content.lines().take(8).find_map(|line| {
+        let raw = line
+            .trim()
+            .strip_prefix(AGENTS_TEMPLATES_PREFIX)
+            .and_then(|value| value.strip_suffix("-->"))?
+            .trim();
+        let parsed = serde_json::from_str::<Vec<String>>(raw).ok()?;
+        let cleaned: Vec<String> = parsed
+            .into_iter()
+            .map(|item| item.trim().to_owned())
+            .filter(|item| !item.is_empty())
+            .collect();
+        (!cleaned.is_empty()).then_some(cleaned)
+    })
+}
+
 pub(crate) fn managed_agents_template_key_from_content(content: &str) -> Option<String> {
     let (start, end) = managed_agents_bounds(content).ok().flatten()?;
     content[start..end].lines().find_map(|line| {
@@ -76,10 +116,29 @@ pub(crate) fn managed_agents_template_key_from_content(content: &str) -> Option<
     })
 }
 
+pub(crate) fn managed_agents_template_keys_from_content(content: &str) -> Vec<String> {
+    let Some((start, end)) = managed_agents_bounds(content).ok().flatten() else {
+        return Vec::new();
+    };
+    let slice = &content[start..end];
+    if let Some(keys) = parse_composed_template_keys_header(slice) {
+        return keys;
+    }
+    managed_agents_template_key_from_content(content)
+        .into_iter()
+        .collect()
+}
+
 pub(crate) fn managed_agents_template_key(codex_dir: &Path) -> Result<Option<String>> {
     let path = agents_path(codex_dir);
     let content = read_to_string_if_exists(&path)?;
     Ok(managed_agents_template_key_from_content(&content))
+}
+
+pub(crate) fn managed_agents_template_keys(codex_dir: &Path) -> Result<Vec<String>> {
+    let path = agents_path(codex_dir);
+    let content = read_to_string_if_exists(&path)?;
+    Ok(managed_agents_template_keys_from_content(&content))
 }
 
 #[cfg(test)]

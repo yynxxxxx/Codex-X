@@ -3101,15 +3101,98 @@ fn active_remote_prompt_lookup_does_not_migrate_legacy_config() {
     .expect("write legacy prompt config");
     let config_before = fs::read(config_path(&codex_dir)).expect("snapshot legacy config");
 
-    assert_eq!(
-        active_remote_builtin_prompt_id(Some(codex_dir.display().to_string())),
-        None
+    assert!(
+        active_remote_builtin_prompt_ids(Some(codex_dir.display().to_string())).is_empty()
     );
 
     assert_eq!(
         fs::read(config_path(&codex_dir)).expect("read unchanged legacy config"),
         config_before
     );
+    let _ = fs::remove_dir_all(codex_dir);
+}
+
+#[test]
+fn multi_prompt_composition_roundtrips_append_replace_and_single_compat() {
+    let _guard = crate::app_db::test_db_guard();
+    let codex_dir = temp_codex_dir("multi-prompt-compose");
+    let scope = Some(codex_dir.display().to_string());
+
+    // 1) Single-item composition preserves exact single-template key format
+    let single = apply_prompt_composition_inner(
+        scope.clone(),
+        vec!["builtin:gpt5.5-unrestricted".to_string()],
+        Some("append".to_string()),
+    )
+    .expect("apply single prompt via compose");
+    assert_eq!(
+        single.state.instruction_template_key.as_deref(),
+        Some("builtin:gpt5.5-unrestricted")
+    );
+    assert_eq!(
+        single.state.instruction_template_keys,
+        vec!["builtin:gpt5.5-unrestricted".to_string()]
+    );
+
+    // 2) Multi-item composition in append mode writes composed header + both contents
+    let composed_append = apply_prompt_composition_inner(
+        scope.clone(),
+        vec![
+            "builtin:gpt5.5-unrestricted".to_string(),
+            "builtin:gpt5.4-unrestricted".to_string(),
+        ],
+        Some("append".to_string()),
+    )
+    .expect("apply multi prompt append");
+    assert_eq!(
+        composed_append.state.instruction_template_key.as_deref(),
+        Some("composed")
+    );
+    assert_eq!(
+        composed_append.state.instruction_template_keys,
+        vec![
+            "builtin:gpt5.5-unrestricted".to_string(),
+            "builtin:gpt5.4-unrestricted".to_string(),
+        ]
+    );
+    assert_eq!(
+        composed_append.state.instruction_injection_mode.as_deref(),
+        Some("append")
+    );
+
+    // 3) Multi-item composition in replace mode writes codexx-composed-instructions.md
+    let composed_replace = apply_prompt_composition_inner(
+        scope.clone(),
+        vec![
+            "builtin:gpt5.4-unrestricted".to_string(),
+            "builtin:gpt5.5-jeli".to_string(),
+        ],
+        Some("replace".to_string()),
+    )
+    .expect("apply multi prompt replace");
+    assert_eq!(
+        composed_replace.state.instruction_template_key.as_deref(),
+        Some("composed")
+    );
+    assert_eq!(
+        composed_replace.state.instruction_injection_mode.as_deref(),
+        Some("replace")
+    );
+    assert_eq!(
+        composed_replace.state.instruction_template_keys,
+        vec![
+            "builtin:gpt5.4-unrestricted".to_string(),
+            "builtin:gpt5.5-jeli".to_string(),
+        ]
+    );
+    assert!(codex_dir.join(constants::INSTRUCTION_COMPOSED_FILENAME).is_file());
+
+    // 4) Disable cleans up composed file
+    let disabled = disable_instruction_inner(scope, Some(true)).expect("disable composed");
+    assert!(!disabled.state.instruction_enabled);
+    assert!(disabled.state.instruction_template_keys.is_empty());
+    assert!(!codex_dir.join(constants::INSTRUCTION_COMPOSED_FILENAME).exists());
+
     let _ = fs::remove_dir_all(codex_dir);
 }
 

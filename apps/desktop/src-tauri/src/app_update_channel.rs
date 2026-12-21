@@ -119,6 +119,7 @@ struct CheckOptions {
     headers: HeaderMap,
     timeout: Duration,
     proxy: Option<Url>,
+    no_proxy: bool,
     target: Option<String>,
     allow_downgrades: bool,
 }
@@ -156,6 +157,7 @@ impl CheckOptions {
             headers: parsed_headers,
             timeout: metadata_timeout(timeout),
             proxy,
+            no_proxy: false,
             target,
             allow_downgrades: allow_downgrades.unwrap_or(false),
         })
@@ -453,10 +455,18 @@ async fn sdk_check(
     endpoint: Option<Url>,
 ) -> Result<Option<Update>, OnlineUpdateError> {
     crate::remote::ensure_crypto_provider();
+    let no_proxy = options.no_proxy;
     let mut builder = webview
         .updater_builder()
         .timeout(options.timeout)
-        .configure_client(|client| client.http1_only());
+        .configure_client(move |client| {
+            let client = client.http1_only();
+            if no_proxy {
+                client.no_proxy()
+            } else {
+                client
+            }
+        });
     if let Some(endpoint) = endpoint {
         if !is_api_asset_url(&endpoint) {
             return Err(failure(OnlineUpdateFailureKind::InvalidRelease));
@@ -475,8 +485,10 @@ async fn sdk_check(
                 .map_err(sdk_failure)?;
         }
     }
-    if let Some(proxy) = &options.proxy {
-        builder = builder.proxy(proxy.clone());
+    if !options.no_proxy {
+        if let Some(proxy) = &options.proxy {
+            builder = builder.proxy(proxy.clone());
+        }
     }
     if let Some(target) = &options.target {
         builder = builder.target(target.clone());
@@ -505,7 +517,20 @@ pub(crate) async fn check_online_app_update(
     target: Option<String>,
     allow_downgrades: Option<bool>,
 ) -> Result<Option<OnlineUpdateMetadata>, OnlineUpdateError> {
-    let options = CheckOptions::new(headers, timeout, proxy, target, allow_downgrades)?;
+    let mut options = CheckOptions::new(headers, timeout, proxy, target, allow_downgrades)?;
+    if options.proxy.is_none() {
+        match crate::network_proxy::effective_global_proxy() {
+            crate::network_proxy::EffectiveProxy::System => {}
+            crate::network_proxy::EffectiveProxy::Direct => {
+                options.no_proxy = true;
+            }
+            crate::network_proxy::EffectiveProxy::Custom(url) => {
+                if let Ok(parsed) = Url::parse(&url) {
+                    options.proxy = Some(parsed);
+                }
+            }
+        }
+    }
     let checked = check_with_fallback(
         |endpoint| {
             let webview = webview.clone();
@@ -513,7 +538,7 @@ pub(crate) async fn check_online_app_update(
             async move { sdk_check(&webview, &options, endpoint).await }
         },
         || async {
-            let client = api_client(options.timeout, options.proxy.as_ref(), false)?;
+            let client = api_client(options.timeout, options.proxy.as_ref(), options.no_proxy)?;
             GithubRelease::parse(
                 bounded_json(&client, Url::parse(GITHUB_LATEST).expect("fixed API URL")).await?,
             )

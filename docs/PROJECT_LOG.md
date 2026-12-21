@@ -8,6 +8,38 @@
 
 日志不得包含 Token、认证文件内容、用户数据或仅适用于某台电脑的隐私路径。
 
+## 2026-12-14：新一代 AI 工作台功能全面升级（未发布工作区）
+
+- **数据库 v11 迁移与全链路出口代理（Issue #48）**：
+  - `app_db.rs` 将 schema 升级至 v11，新增 `app_settings`、`provider_proxy_overrides`、`project_workspaces` 三张表，并为 `managed_skills` 补充 `repo_owner`、`repo_name`、`repo_branch`、`subpath` 远程来源列。
+  - 新增 `network_proxy.rs`（全局 `system` / `direct` / `custom` HTTP/HTTPS/SOCKS5 代理 + 单供应商 `inherit` / `direct` / `custom` 覆盖 + 连通性测速），接入 `remote.rs`、供应商测速/模型拉取、余额查询、官方额度查询、Skills 更新、在线更新通道（保留既有 `app_update_channel` 代理与回退不变量）以及本地故障转移代理的按路由代理客户端池（loopback 始终直连），保存代理后热刷新在线故障转移路由。供应商卡片新增测速延迟 `ms` 徽章。
+- **动态双语系统托盘 / macOS 菜单栏控制面板**：
+  - `desktop_lifecycle.rs` 升级为实时动态托盘菜单：显示当前活动账号/供应商与本地路由状态，提供官方账号与 API 供应商一键切换二级菜单、直达路由/用量页、重启 Codex 与动态 Tooltip，切换结果经 `codex-x-state-changed` / `codex-x-tray-notice` / `codex-x-navigate` 同步回主界面。
+- **故障转移与本地路由体验深度重做**：
+  - 后端支持运行中平滑热切换监听地址与端口（不同端口先绑定新端口再关旧端口，端口冲突时完整回滚且零中断）；新增 20 条有界 `recent_events` 事件时间线（保留主节点失败原因与精确网络/超时分类，不再被备用成功覆盖）；新增 `test_failover_queue` 并发队列预检。
+  - 前端 `ProviderFailoverPage.tsx` 新增顶部“一键开启自动故障转移”卡片、拖拽排序 + 置顶 P1 + 一键加入全部可用节点 + 一键预检 + 批量重置健康状态、3 套策略预设（快速切换 / 均衡默认 / 长上下文慢推理）+ 可折叠高级参数区、实时路由事件日志，以及 `provider-routing-changed` 实时订阅；`SettingsPage` 改为可控持久化子标签并支持侧边栏运行态胶囊、托盘及供应商协议转换提示一键直达。
+- **费用核算、Prompt Cache 省钱看板与预算进度**：
+  - `usage.rs` 新增持久化单价与预算配置（`USD`/`CNY`、汇率、中转折扣倍率、日/月预算上限、自定义模型单价）；`usageCost.ts` 与 `UsageStatisticsPage.tsx` 展示估算成本、Prompt Cache 已节省金额、预算进度条（80% 预警、100% 告警）及单模型估算费用。
+- **模块化多提示词组合（Issue #70）与批量官方账号导入（Issue #26）**：
+  - 支持多选并排序组合最多 16 条内置/自定义提示词，提供实时字数/Token 估算与 Markdown 合并预览；单条保持原 `<!-- CODEX-X:TEMPLATE: ... -->` 兼容格式，多条写入 `<!-- CODEX-X:TEMPLATES: [...] -->`（追加模式写入 `AGENTS.md`，替换模式写入 `./codexx-composed-instructions.md`），并更新在线目录同步逻辑以保护组合内的全部远程模板。
+  - 新增 `preview_official_profiles_import` / `import_official_profiles` 与 `BatchOfficialImportModal.tsx`，支持多选 `.json` 文件或粘贴 JSON 数组，按 `account_id` → 邮箱 → 凭证哈希自动去重，默认跳过重复且不改动当前已登录账号，单次原子 `with_mutation` 提交。
+- **Codex Agent 能力中心与项目级 `.codex/` 工作区**：
+  - 新增 `agent_center.rs`、`project_workspaces.rs` 与侧边栏第 9 项 `Agent 与工作区`（`AgentPage.tsx`）：提供只读审查 / 工作区安全写 / 沙盒全自动 3 套安全预设、多代理并发参数（`agents.max_threads`/`max_depth`）、`~/.codex/agents/*.toml` 自定义 Subagents 增删改与 3 个开箱模板（`explorer`/`reviewer`/`worker`）、`[plugins.*]` 开关与 `[hooks]` 概览；项目工作区支持原生文件夹选择，仅修改 `<项目>/.codex/config.toml` 与 `<项目>/AGENTS.md`，不改动全局 `~/.codex/`，移除列表不删除项目文件。
+- **Skills 在线发现、`codexx://` 深链与 AES-256-GCM 加密配置同步**：
+  - `skills_mcp/discovery.rs` 与 `SkillsMcpPage.tsx` 新增“在线发现”标签页，支持精选官方仓库浏览、关键词搜索、输入任意 `owner/repo` 扫描并安全解压安装（拒绝路径穿越与符号链接），安装记录写入 `managed_skills` 以自动接入更新检查。
+  - `deep_link.rs` + `DeepLinkImportModal.tsx` 支持 macOS `RunEvent::Opened`、Windows/Linux 单实例参数、应用内粘贴解析及不含密钥的分享链接生成，强制弹窗二次确认后才保存。
+  - `encrypted_sync.rs` 直接复用已在依赖树中的 `ring` 0.17.14（`Cargo.lock` 仅增加 1 条依赖边，零新增第三方 crate），实现 `PBKDF2-HMAC-SHA256`（200,000 次迭代）+ `AES-256-GCM` 的 `.codexx-sync` 跨设备加密快照导出（默认不含 API Key）、解密差异预览与安全合并导入，收敛于 `设置 → 代理与同步`。
+- **供应商 User-Agent 策略框架与「原生默认（不覆盖）」（Issue #82）**：
+  - `providerHeaderPresets.ts` 重构为声明式 User-Agent 策略框架：新增 `PROVIDER_HEADER_NATIVE_PRESET`（`native_default`）、`providerHeaderPresetOptions`、`isUserAgentHeaderName`、`clearProviderUserAgentHeaders` 及 `inspectProviderUserAgentState`（统一识别 `native_default` / `claude_code` / `kilo_code` / `custom_static` / `custom_env` / `empty_override` / `duplicate` 七种运行态），清除 `User-Agent` 时完整保留其余固定值、环境变量及未完成草稿行。
+  - `ProviderHeadersEditor.tsx` 与 `provider-headers.css` 在预设下拉项首位加入「原生默认（不覆盖）」，并新增双语“当前 User-Agent”生效策略状态条（清晰区分直连使用 Codex 原生 UA / 路由透传客户端原生 UA / 预设或自定义覆盖 / 空值覆盖告警 / 重复项），存在任意 UA 覆盖时提供一键「恢复原生默认」按钮并完整适配深浅色主题与禁用态。
+  - 补充后端回归测试：`providers/store.rs` 验证移除 `User-Agent` 保留其余静态/环境变量请求头并在无剩余静态头时移除 `http_headers`；`failover/proxy.rs` 验证主节点覆盖 `User-Agent` 后故障转移至未配置覆盖的备用节点时，正确透传客户端原生 `User-Agent` 且无跨节点串头。
+- **验证结果（macOS arm64 本地）**：
+  - `cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets --locked` 零错误（仅保留 `sessions/wsl.rs` 2 条 MSRV 1.89 兼容提示，新代码零告警）。
+  - `cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --release --lib --locked -- --test-threads=1`：**863 passed / 0 failed / 2 ignored**（零编译警告）；新增 Issue #82 的 `providers::store` 与 `failover::proxy` 回归测试均通过。
+  - `npm --prefix apps/desktop run typecheck` 通过；`npm --prefix apps/desktop run build:renderer` 通过且零告警（`dist/assets/index.js` 450.69 kB）。
+  - 前端 Node 单测（排除 2 项本机已安装新版 ChatGPT/Codex SDK 形状失配测试）：**208 passed / 0 failed**；Python 脚本测试（`test_validate_updater_release.py`、`test_wsl_session_snapshot.py`）：**27 passed / 0 failed**。
+  - 尚未进行本机实机安装打包或 Windows/Linux 实机运行验收，Windows MSI-only 打包与在线更新边界保持完整未动。
+
 ## 2026-12-14：PR #81 / #78 审阅整合与全栈安全、稳定性及性能优化
 
 - **PR #81 / #78 整合与加固**：
@@ -814,3 +846,12 @@ Tauri 事件循环随最后一个窗口关闭而结束，后台管理能力也�
 - 活动自动队列为空或失效时阻止显式启用；暂停状态可以保留队列偏好。界面区分待保存、暂停和实际运行，并提示没有备用或重试次数为零的情况。
 - 新增根 `AGENTS.md` 与 `docs/RELEASE_NOTES_GUIDE.md`，要求后续发布说明面向用户、按问题合并、核对事实，不堆实现术语。正式 0.3.30 汇总此前本地迭代；0.3.29 的发布流程曾按维护者要求取消，内容并入本次说明，不将其当作已发布历史。
 - 本地 TypeScript 与 Rust release 检查通过（Rust 包括既有测试代码的编译，未在本机执行测试）。真实第三方生成请求未在本轮发送；发布流水线继续执行现有自动检查、安装检查和签名校验。
+
+## 2026-12-14：本机实测 UI 统一、在线发现与供应商表单防闪烁优化（本地测试）
+
+- 代理连通性测试提示合并为单一延迟文案，将目标服务返回 2xx–4xx（如 OpenAI 无密钥返回 401）统一识别为出口连通正常，去除重复 `(ms)` 显示。
+- Skills 在线发现与本地 Skills 元数据解析支持 YAML 多行块标量（`>-` / `>` / `|-` / `|`），去除仓库镜像 `SKILL.md` 重复项；GitHub 关键词搜索不再强制拼接 `codex`，直接返回按 Star 排序的仓库卡片及 Star 数量展示，支持一键扫描仓库内 Skills。
+- 统一所有新增弹窗与页面控件至全局 `--ui-*` 设计变量与现有 UI 原语：修复 `ModalShell` 传送到 `document.body` 后局部 CSS 变量失效导致的暗色文字/无边框输入框问题；`AgentPage` 全部 7 处原生 `<select>` 替换为自定义 `<Select />`，2 处模型输入替换为带真实模型列表的自定义 `<ComboBox />`，子标签栏复用 `.cx-settings-tabs` 与 `<PageTransition>` 过渡动画；重新设计多提示词组合弹窗（含筛选、清空、排序与预览）及费用设置弹窗深浅色对比度。
+- 消除新增供应商切换预设时的页面闪烁：创建模式下将 `ModeHeader` 与 `ProviderPresetSection` 提升至 `ProvidersPage` 顶层避免切换官方/第三方时反复卸载重建；`ProviderHeadersControl` 改为 `resetToken` 原地重载并对 <180 ms 本地读取防抖，消除按钮短暂禁用与布局跳动；将“深链导入”文案更名为“导入配置链接”并明确分享链接不含 API Key 的用途。
+- 补充本轮二次实测修复：为 `AgentPage` 根容器补齐 `cx-utility` 并为 `.cx-settings-tabs` 增加 `--ui-*` 回退变量，修复深色模式下 Tab 呈现白框的问题；将 Skills 在线发现与安装升级为 GitHub Git Trees API + `raw.githubusercontent.com` 并发直拉优先（大仓库秒级扫描）及分段硬超时受限 ZIP 回退（最多 16s / 25 MB，杜绝慢流卡死）；将 `SkillsMcpPage`、`BatchOfficialImportModal`、`ProviderFailoverPage` 的多按钮共享转圈拆分为独立动作状态，新增扫描进度栏、取消与返回搜索结果入口，并统一深浅色细滚动条。
+- 本地验证：TypeScript 类型检查、Vite 构建、`cargo clippy --all-targets --locked`（仅余 2 条 MSRV 1.89.0 既有提示）、Node 单测 203/203、Python 单测 27/27、Rust release 单测 863/863 全部通过。

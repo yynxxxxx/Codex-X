@@ -11,7 +11,17 @@
 .cx-provider-headers-actions { display: flex; flex: 0 1 auto; flex-wrap: wrap; align-items: center; gap: 8px; max-width: 100%; }
 .cx-provider-headers-presets { flex: 0 1 240px; width: 240px; max-width: 100%; min-width: 0; }
 .cx-provider-headers-actions > .cx-provider-headers-add { flex-shrink: 0; box-sizing: border-box; height: var(--cx-header-control-height); min-height: var(--cx-header-control-height); border-radius: var(--cx-header-control-radius); padding: 0 12px; }
-.cx-provider-headers .cx-provider-headers-preset-hint { margin: 0 0 12px; }
+.cx-provider-headers .cx-provider-headers-preset-hint { margin: 0 0 10px; }
+.cx-provider-ua-status { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin: 0 0 12px; padding: 8px 11px; border: 1px solid var(--cx-provider-border-soft); border-radius: var(--cx-header-control-radius); background: color-mix(in srgb, var(--ui-surface) 92%, var(--cx-provider-border-soft)); }
+.cx-provider-ua-status--override { border-color: color-mix(in srgb, var(--cx-provider-blue) 35%, var(--cx-provider-border-soft)); background: color-mix(in srgb, var(--cx-provider-blue) 6%, var(--ui-surface)); }
+.cx-provider-ua-status--warn { border-color: color-mix(in srgb, var(--ui-danger) 45%, var(--cx-provider-border-soft)); background: color-mix(in srgb, var(--ui-danger) 7%, var(--ui-surface)); }
+.cx-provider-ua-status-copy { display: flex; flex: 1 1 240px; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-width: 0; font-size: 11px; line-height: 1.5; }
+.cx-provider-ua-status-label { color: var(--cx-provider-text); font-weight: 600; }
+.cx-provider-ua-status-badge { display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 999px; font-size: 10px; font-weight: 600; background: color-mix(in srgb, var(--cx-provider-border-soft) 55%, transparent); color: var(--cx-provider-text); }
+.cx-provider-ua-status--override .cx-provider-ua-status-badge { background: color-mix(in srgb, var(--cx-provider-blue) 14%, transparent); color: var(--cx-provider-blue); }
+.cx-provider-ua-status--warn .cx-provider-ua-status-badge { background: color-mix(in srgb, var(--ui-danger) 14%, transparent); color: var(--ui-danger); }
+.cx-provider-ua-status-desc { color: var(--cx-provider-muted); }
+.cx-provider-ua-reset { flex-shrink: 0; display: inline-flex; align-items: center; gap: 5px; }
 .cx-provider-headers-rows { display: grid; gap: 10px; }
 .cx-provider-header-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(150px, .8fr) minmax(0, 1.5fr) var(--cx-header-control-height); grid-template-areas: "name-label source-label value-label ." "name source value remove" "name-error source-error value-error ."; column-gap: 9px; row-gap: 5px; align-items: start; }
 /* Shared grid tracks align labels, controls and errors without action offsets. */

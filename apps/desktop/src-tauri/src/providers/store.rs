@@ -1646,6 +1646,56 @@ command = "fixture-server"
     }
 
     #[test]
+    fn removing_user_agent_header_preserves_other_static_and_env_headers() {
+        let with_ua = update_provider_headers_inner(
+            HEADER_CONFIG.to_string(),
+            vec![
+                header(
+                    "User-Agent",
+                    "claude-cli/2.1.161 (external, cli)",
+                    ProviderHeaderSource::Static,
+                ),
+                header("X-Title", "Codex-X", ProviderHeaderSource::Static),
+                header("X-Project", "PROJECT_ID", ProviderHeaderSource::Env),
+            ],
+        )
+        .unwrap();
+        let restored = update_provider_headers_inner(
+            with_ua,
+            vec![
+                header("X-Title", "Codex-X", ProviderHeaderSource::Static),
+                header("X-Project", "PROJECT_ID", ProviderHeaderSource::Env),
+            ],
+        )
+        .unwrap();
+        let doc = restored.parse::<DocumentMut>().unwrap();
+        let custom = doc["model_providers"]["custom"].as_table().unwrap();
+        let static_headers = custom["http_headers"].as_table_like().unwrap();
+        assert!(static_headers.get("User-Agent").is_none());
+        assert_eq!(
+            static_headers.get("X-Title").and_then(Item::as_str),
+            Some("Codex-X")
+        );
+        assert_eq!(
+            custom["env_http_headers"]["X-Project"].as_str(),
+            Some("PROJECT_ID")
+        );
+
+        let only_env_remaining = update_provider_headers_inner(
+            restored,
+            vec![header("X-Project", "PROJECT_ID", ProviderHeaderSource::Env)],
+        )
+        .unwrap();
+        let doc = only_env_remaining.parse::<DocumentMut>().unwrap();
+        let custom = doc["model_providers"]["custom"].as_table().unwrap();
+        assert!(custom.get("http_headers").is_none());
+        assert_eq!(
+            custom["env_http_headers"]["X-Project"].as_str(),
+            Some("PROJECT_ID")
+        );
+    }
+
+    #[test]
     fn headers_patch_accepts_table_syntax_and_preserves_unchanged_comments() {
         let text = HEADER_CONFIG.replace("http_headers = { \"X-Title\" = \"Codex-X\" }\nenv_http_headers = { \"X-Project\" = \"PROJECT_ID\" }", "[model_providers.custom.http_headers]\n# keep header comment\nX-Title = \"Codex-X\" # keep value comment\n[model_providers.custom.env_http_headers]\nX-Project = \"PROJECT_ID\"");
         let rows = read_provider_headers_inner(text.clone()).unwrap();

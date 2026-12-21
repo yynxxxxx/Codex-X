@@ -1,8 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  PROVIDER_HEADER_NATIVE_PRESET,
   PROVIDER_HEADER_PRESETS,
   applyProviderHeaderPreset,
+  clearProviderUserAgentHeaders,
+  inspectProviderUserAgentState,
+  isUserAgentHeaderName,
+  providerHeaderPresetOptions,
   providerHeaderValuePlaceholder,
 } from "../src/providerHeaderPresets.ts";
 import { validateProviderHeaders } from "../src/providerHeaders.ts";
@@ -99,4 +104,89 @@ test("literal placeholders explain each header's purpose without a generic Codex
     assert.equal(providerHeaderValuePlaceholder("X-GOOG-API-KEY", lang), hints[4]);
     assert.equal(providerHeaderValuePlaceholder(" user-agent ", lang), hints[0]);
   }
+});
+
+test("native default preset options and UA name matcher expose canonical metadata", () => {
+  assert.equal(isUserAgentHeaderName("User-Agent"), true);
+  assert.equal(isUserAgentHeaderName("  uSeR-aGeNt \t"), true);
+  assert.equal(isUserAgentHeaderName("X-User-Agent"), false);
+  for (const lang of ["zh", "en"]) {
+    const options = providerHeaderPresetOptions(lang);
+    assert.deepEqual(options.map((entry) => entry.value), ["native_default", "claude_code", "kilo_code"]);
+    assert.equal(options[0].label, PROVIDER_HEADER_NATIVE_PRESET.label[lang]);
+    assert.equal(options[0].description, PROVIDER_HEADER_NATIVE_PRESET.description[lang]);
+  }
+});
+
+test("native default removes static and env UA rows including duplicates and keeps all other rows by reference", () => {
+  const original = [
+    row("Authorization", "  Bearer fixture-token  "),
+    row("User-Agent", "claude-cli/2.1.161 (external, cli)"),
+    row(" uSeR-aGeNt ", "PROVIDER_UA", "env"),
+    row("", "unfinished draft"),
+    row("X-Title", "App"),
+  ];
+  const cleared = clearProviderUserAgentHeaders(original);
+  const selected = applyProviderHeaderPreset(original, PROVIDER_HEADER_NATIVE_PRESET.id);
+  assert.deepEqual(cleared, [original[0], original[3], original[4]]);
+  assert.deepEqual(selected, cleared);
+  assert.equal(selected[0], original[0]);
+  assert.equal(selected[1], original[3]);
+  assert.equal(selected[2], original[4]);
+  assert.equal(validateProviderHeaders(selected.filter((entry) => entry.name.trim())).valid, true);
+});
+
+test("native default is a no-op without UA and undoes previously applied presets", () => {
+  const original = [row("X-Title", "App"), row("", "")];
+  const unchanged = applyProviderHeaderPreset(original, PROVIDER_HEADER_NATIVE_PRESET.id);
+  assert.deepEqual(unchanged, original);
+  assert.equal(unchanged[0], original[0]);
+  assert.equal(unchanged[1], original[1]);
+  assert.deepEqual(applyProviderHeaderPreset([], PROVIDER_HEADER_NATIVE_PRESET.id), []);
+  const configured = applyProviderHeaderPreset([], "claude_code");
+  assert.deepEqual(applyProviderHeaderPreset(configured, PROVIDER_HEADER_NATIVE_PRESET.id), []);
+});
+
+test("inspectProviderUserAgentState classifies every UA policy mode accurately", () => {
+  assert.deepEqual(inspectProviderUserAgentState([]), {
+    mode: "native_default",
+    overridesNative: false,
+    rowIndices: [],
+  });
+  assert.deepEqual(inspectProviderUserAgentState([row("X-Title", "App")]), {
+    mode: "native_default",
+    overridesNative: false,
+    rowIndices: [],
+  });
+
+  const claude = inspectProviderUserAgentState([row("User-Agent", "claude-cli/2.1.161 (external, cli)")]);
+  assert.equal(claude.mode, "claude_code");
+  assert.equal(claude.overridesNative, true);
+  assert.deepEqual(claude.rowIndices, [0]);
+  assert.equal(claude.presetLabel?.en, "Claude Code");
+
+  const kilo = inspectProviderUserAgentState([row("X-Title", "App"), row(" user-agent ", "Kilo-Code/1.0")]);
+  assert.equal(kilo.mode, "kilo_code");
+  assert.equal(kilo.overridesNative, true);
+  assert.deepEqual(kilo.rowIndices, [1]);
+
+  const customStatic = inspectProviderUserAgentState([row("User-Agent", "MyClient/2.0")]);
+  assert.equal(customStatic.mode, "custom_static");
+  assert.equal(customStatic.overridesNative, true);
+
+  const customEnv = inspectProviderUserAgentState([row("User-Agent", "CUSTOM_UA_ENV", "env")]);
+  assert.equal(customEnv.mode, "custom_env");
+  assert.equal(customEnv.overridesNative, true);
+
+  const emptyOverride = inspectProviderUserAgentState([row("User-Agent", "   ")]);
+  assert.equal(emptyOverride.mode, "empty_override");
+  assert.equal(emptyOverride.overridesNative, true);
+
+  const duplicate = inspectProviderUserAgentState([
+    row("User-Agent", "Kilo-Code/1.0"),
+    row("user-agent", "EXTRA_UA", "env"),
+  ]);
+  assert.equal(duplicate.mode, "duplicate");
+  assert.equal(duplicate.overridesNative, true);
+  assert.deepEqual(duplicate.rowIndices, [0, 1]);
 });

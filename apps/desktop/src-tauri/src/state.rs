@@ -4,7 +4,8 @@ use crate::config_migration::migrate_legacy_prompt_config;
 use crate::error::Result;
 use crate::file_io::{io_err, json_err, parse_toml_document, read_to_string_if_exists};
 use crate::prompts::{
-    agents_path, managed_agents_template_key, prompt_template_key_for_instruction,
+    agents_path, managed_agents_template_key, managed_agents_template_keys,
+    parse_composed_template_keys_header, prompt_template_key_for_instruction,
 };
 use crate::providers::{
     clear_active_provider_on_connection, detected_live_custom_provider, document_is_official,
@@ -45,6 +46,7 @@ pub(crate) struct CodexState {
     pub(crate) instruction_enabled: bool,
     pub(crate) instruction_injection_mode: Option<String>,
     pub(crate) instruction_template_key: Option<String>,
+    pub(crate) instruction_template_keys: Vec<String>,
     agents_path: String,
     pub(crate) active_saved_provider_id: Option<String>,
     pub(crate) active_official_profile_id: Option<String>,
@@ -227,13 +229,22 @@ pub(crate) fn build_state_after_migration(codex_dir: PathBuf) -> Result<CodexSta
         .transpose()?
         .flatten();
     let agents_template_key = managed_agents_template_key(&codex_dir)?;
-    let (instruction_injection_mode, instruction_template_key) =
+    let (instruction_injection_mode, instruction_template_key, instruction_template_keys) =
         if let Some(key) = agents_template_key {
-            (Some("append".to_string()), Some(key))
+            let keys = managed_agents_template_keys(&codex_dir)?;
+            (Some("append".to_string()), Some(key), keys)
         } else if let Some(key) = model_template_key {
-            (Some("replace".to_string()), Some(key))
+            let keys = if key == "composed" {
+                let composed_path = codex_dir.join(crate::constants::INSTRUCTION_COMPOSED_FILENAME);
+                let composed_text = read_to_string_if_exists(&composed_path).unwrap_or_default();
+                parse_composed_template_keys_header(&composed_text)
+                    .unwrap_or_else(|| vec![key.clone()])
+            } else {
+                vec![key.clone()]
+            };
+            (Some("replace".to_string()), Some(key), keys)
         } else {
-            (None, None)
+            (None, None, Vec::new())
         };
     let instruction_enabled = instruction_template_key.is_some();
     let providers = extract_providers(&doc, model_provider.as_deref());
@@ -270,6 +281,7 @@ pub(crate) fn build_state_after_migration(codex_dir: PathBuf) -> Result<CodexSta
         instruction_enabled,
         instruction_injection_mode,
         instruction_template_key,
+        instruction_template_keys,
         agents_path: agents_path(&codex_dir).display().to_string(),
         active_saved_provider_id,
         active_official_profile_id: crate::providers::official_profiles::active_profile_id(

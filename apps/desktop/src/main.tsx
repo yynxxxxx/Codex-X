@@ -12,9 +12,14 @@ import {
   type SessionSyncStatus,
 } from "./pages/SessionManagementPage";
 import { OverviewPage } from "./pages/OverviewPage";
-import { AboutPage, SettingsPage, TomlConfigPage } from "./pages/UtilityPages";
+import { AboutPage, SettingsPage, TomlConfigPage, type SettingsSubTab } from "./pages/UtilityPages";
 import { PromptsPage } from "./pages/PromptsPage";
 import { SkillsMcpPage, type SkillsMcpNoteKind } from "./pages/SkillsMcpPage";
+import { AgentPage } from "./pages/AgentPage";
+import { BatchOfficialImportModal } from "./components/BatchOfficialImportModal";
+import { DeepLinkImportModal, type DeepLinkProviderPayload } from "./components/DeepLinkImportModal";
+import type { NetworkProxySettings, ProviderProxyMode } from "./components/ProxySyncPanel";
+import type { FailoverStatus } from "./pages/ProviderFailoverPage";
 import { useProviderBalances } from "./providerBalance";
 import { ProvidersPage, type ProviderCopy, type ProviderRow } from "./pages/ProvidersPage";
 import { AppErrorBoundary } from "./components/AppErrorBoundary";
@@ -806,6 +811,14 @@ function App() {
   const [configDirDraft, setConfigDirDraft] = React.useState("");
   const [healthConfigDir, setHealthConfigDir] = React.useState("");
   const [settingsGeneralRequest, setSettingsGeneralRequest] = React.useState(0);
+  const [settingsSubTab, setSettingsSubTab] = React.useState<SettingsSubTab>("general");
+  const [batchOfficialImportOpen, setBatchOfficialImportOpen] = React.useState(false);
+  const [deepLinkModalOpen, setDeepLinkModalOpen] = React.useState(false);
+  const [deepLinkInitialUrl, setDeepLinkInitialUrl] = React.useState("");
+  const [providerLatencies, setProviderLatencies] = React.useState<Record<string, { ok: boolean; durationMs: number; status?: number | null }>>({});
+  const [providerProxyMode, setProviderProxyMode] = React.useState<ProviderProxyMode>("inherit");
+  const [providerProxyUrl, setProviderProxyUrl] = React.useState("");
+  const [sidebarRoutingSummary, setSidebarRoutingSummary] = React.useState<{ running: boolean; autoFailoverActive: boolean; queueCount: number } | null>(null);
   const [loading, setLoading] = React.useState(false);
   const [providerActivationBusy, setProviderActivationBusy] = React.useState(false);
   const [refreshing, setRefreshing] = React.useState(true);
@@ -1381,6 +1394,10 @@ function App() {
   const currentInstructionFilename = currentInstructionPath.split("/").pop() || "";
   const activeInstructionTitle = React.useMemo(() => {
     const templateKey = state?.instructionTemplateKey || "";
+    if (templateKey === "composed") {
+      const count = state?.instructionTemplateKeys?.length || 2;
+      return lang === "zh" ? `组合提示词（${count} 条）` : `Composed (${count} prompts)`;
+    }
     if (templateKey.startsWith("builtin:")) {
       const id = templateKey.slice("builtin:".length);
       return instructionTemplates.find((item) => item.id === id)?.title || id;
@@ -1393,7 +1410,7 @@ function App() {
       || instructionTemplates.find((item) => item.filename === currentInstructionFilename)?.title
       || currentInstructionFilename
       || (lang === "zh" ? "当前提示词" : "Current prompt");
-  }, [currentInstructionFilename, instructionTemplates, lang, savedPrompts, state?.instructionTemplateKey]);
+  }, [currentInstructionFilename, instructionTemplates, lang, savedPrompts, state?.instructionTemplateKey, state?.instructionTemplateKeys]);
   const detectedRows = React.useMemo(() => {
     if (state?.isOfficialProvider) return [];
     return (state?.providers || []).filter((p) => p.isCurrent).map((p) => {
@@ -1825,16 +1842,89 @@ function App() {
     // are hints only: always re-read this configured home, never the payload path.
     void listen<{ codexDir: string }>("provider-routing-changed", () => request())
       .then((release) => { if (disposed) release(); else unlisten = release; }).catch(() => {});
+    let unlistenTrayState: (() => void) | null = null;
+    void listen("codex-x-state-changed", () => request())
+      .then((release) => { if (disposed) release(); else unlistenTrayState = release; }).catch(() => {});
     window.addEventListener("focus", onFocus);
     document.addEventListener("visibilitychange", onVisibility);
     return () => {
       disposed = true;
       pending = false;
       unlisten?.();
+      unlistenTrayState?.();
       if (routingWakeRef.current === wake) routingWakeRef.current = () => {};
       if (routingRequestRefreshRef.current === request) routingRequestRefreshRef.current = () => {};
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [configDir]);
+
+  // Sync dynamic tray language/configDir & subscribe to tray navigation, notices, and codexx:// deep links.
+  React.useEffect(() => {
+    void invoke("sync_tray_state", { lang, configDir: configDir || null }).catch(() => {});
+  }, [lang, configDir]);
+
+  React.useEffect(() => {
+    let disposed = false;
+    const refreshRoutingPill = () => {
+      void invoke<FailoverStatus>("get_provider_failover", { configDir: configDir || null })
+        .then((status) => {
+          if (disposed) return;
+          setSidebarRoutingSummary({
+            running: status.running,
+            autoFailoverActive: status.autoFailoverActive,
+            queueCount: status.settings.providerIds.length,
+          });
+        })
+        .catch(() => {});
+    };
+    refreshRoutingPill();
+    let unlistenNav: (() => void) | null = null;
+    let unlistenNotice: (() => void) | null = null;
+    let unlistenDeepLink: (() => void) | null = null;
+    let unlistenRoutingPill: (() => void) | null = null;
+    void listen<string>("codex-x-navigate", (event) => {
+      if (disposed) return;
+      const target = String(event.payload || "");
+      if (target === "settings:failover") {
+        setSettingsSubTab("failover");
+        setTab("settings");
+      } else if (target === "settings:usage") {
+        setSettingsSubTab("usage");
+        setTab("settings");
+      } else if (target === "settings:network") {
+        setSettingsSubTab("network");
+        setTab("settings");
+      } else if (target === "agent") {
+        setTab("agent");
+      }
+    }).then((fn) => { if (disposed) fn(); else unlistenNav = fn; }).catch(() => {});
+    void listen<string>("codex-x-tray-notice", (event) => {
+      if (!disposed && event.payload) setToast(String(event.payload));
+    }).then((fn) => { if (disposed) fn(); else unlistenNotice = fn; }).catch(() => {});
+    void listen<string>("codexx-deep-link", (event) => {
+      if (!disposed && event.payload) {
+        setDeepLinkInitialUrl(String(event.payload));
+        setDeepLinkModalOpen(true);
+      }
+    }).then((fn) => { if (disposed) fn(); else unlistenDeepLink = fn; }).catch(() => {});
+    void listen("provider-routing-changed", () => {
+      if (!disposed) refreshRoutingPill();
+    }).then((fn) => { if (disposed) fn(); else unlistenRoutingPill = fn; }).catch(() => {});
+    void invoke<string[]>("take_pending_deep_links")
+      .then((links) => {
+        if (!disposed && links?.length) {
+          setDeepLinkInitialUrl(links[0]);
+          setDeepLinkModalOpen(true);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+      unlistenNav?.();
+      unlistenNotice?.();
+      unlistenDeepLink?.();
+      unlistenRoutingPill?.();
     };
   }, [configDir]);
 
@@ -2233,6 +2323,11 @@ function App() {
           ? await invoke<ActionResult>("save_active_provider", { provider, configDir: configDir || null, applyCommonConfig: providerCommonConfigDirty, preferTomlAuth })
           : null;
         if (!applyAfterSave) await invoke<SavedProvider>("save_provider", { provider, preferTomlAuth });
+        await invoke("save_provider_proxy_override", {
+          providerId: provider.id,
+          mode: providerProxyMode,
+          url: providerProxyMode === "custom" ? providerProxyUrl.trim() : null,
+        });
         const providerList = await invoke<SavedProvider[]>("list_saved_providers");
         return { applied, providerList };
       },
@@ -2307,7 +2402,15 @@ function App() {
     setError("");
     setToast(lang === "zh" ? "正在获取模型列表..." : "Fetching model list...");
     try {
-      const result = await invoke<ProviderModelsResult>("fetch_provider_models", { baseUrl, apiKey, upstreamApi: providerUpstreamApi(providerForm), configText: providerTomlDraft });
+      const result = await invoke<ProviderModelsResult>("fetch_provider_models", {
+        baseUrl,
+        apiKey,
+        upstreamApi: providerUpstreamApi(providerForm),
+        configText: providerTomlDraft,
+        proxyMode: providerProxyMode,
+        proxyUrl: providerProxyMode === "custom" ? providerProxyUrl.trim() : null,
+        providerId: editingProviderId || null,
+      });
       if (providerModelsRequestRef.current !== requestId) return;
       setAvailableProviderModels(result.models);
       setToast(result.models.length > 0
@@ -2341,8 +2444,18 @@ function App() {
         : "responses";
     const configText = provider?.tomlConfig || (detectedRow?.source === "detected" ? state?.configText || null : null);
     try {
-      const result = await invoke<ProviderConnectionResult>("test_provider_connection", { baseUrl, apiKey: apiKey || null, upstreamApi, configText });
+      const result = await invoke<ProviderConnectionResult>("test_provider_connection", {
+        baseUrl,
+        apiKey: apiKey || null,
+        upstreamApi,
+        configText,
+        providerId: provider?.id || null,
+      });
       if (requestedDirKey !== activeConfigDirKeyRef.current) return;
+      setProviderLatencies((prev) => ({
+        ...prev,
+        [id]: { ok: result.ok, durationMs: result.durationMs, status: result.status },
+      }));
       if (result.ok) {
         setToast(lang === "zh" ? `连接成功，响应延迟 ${result.durationMs}ms` : `Connected, ${result.durationMs}ms latency`);
       } else {
@@ -2351,6 +2464,7 @@ function App() {
       }
     } catch (e) {
       if (requestedDirKey !== activeConfigDirKeyRef.current) return;
+      setProviderLatencies((prev) => ({ ...prev, [id]: { ok: false, durationMs: 0, status: null } }));
       setToast("");
       setError(String(e));
     } finally {
@@ -3063,6 +3177,8 @@ function App() {
         providerApiKeyEditedRef.current = false;
         setProviderApiKeyVisible(false);
         setProviderCommonConfigDirty(false);
+        setProviderProxyMode("inherit");
+        setProviderProxyUrl("");
         setProviderMode("form");
       },
     );
@@ -3116,7 +3232,89 @@ function App() {
     providerApiKeyEditedRef.current = false;
     setProviderApiKeyVisible(false);
     setProviderCommonConfigDirty(false);
+    setProviderProxyMode("inherit");
+    setProviderProxyUrl("");
+    void invoke<NetworkProxySettings>("get_network_proxy_settings")
+      .then((settings) => {
+        const ov = settings.overrides?.[provider.id];
+        if (ov) {
+          setProviderProxyMode(ov.mode);
+          setProviderProxyUrl(ov.url ?? "");
+        }
+      })
+      .catch(() => {});
     setProviderMode("form");
+  };
+
+  const shareProviderLink = async (row: ProviderRow) => {
+    try {
+      const url = await invoke<string>("build_provider_deep_link", {
+        providerId: row.id,
+        includeApiKey: false,
+      });
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(url);
+      }
+      setToast(
+        lang === "zh"
+          ? `已复制“${row.providerName}”的配置分享链接（仅含接口地址、模型与协议，不含 API Key）。发给他人或在新电脑点“导入配置链接”即可快速填入。`
+          : `Copied share link for “${row.providerName}” (URL, model & protocol only — API key excluded). Paste via “Import link” on another machine.`,
+      );
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  const saveProviderFromDeepLink = async (payload: DeepLinkProviderPayload) => {
+    const newId = uniqueId(customProviderId(payload.providerName), savedProviders.map((p) => p.id));
+    const provider: SavedProvider = {
+      id: newId,
+      providerName: payload.providerName,
+      baseUrl: payload.baseUrl,
+      model: payload.model,
+      apiKey: payload.apiKey || "",
+      tomlConfig: "",
+      wireApi: payload.wireApi || "responses",
+      upstreamApi: payload.upstreamApi || "responses",
+      requiresOpenaiAuth: false,
+    };
+    await invoke<SavedProvider>("save_provider", { provider, preferTomlAuth: false });
+    if (payload.proxyMode && payload.proxyMode !== "inherit") {
+      await invoke("save_provider_proxy_override", {
+        providerId: newId,
+        mode: payload.proxyMode,
+        url: payload.proxyMode === "custom" ? payload.proxyUrl : null,
+      });
+    }
+    const providerList = await invoke<SavedProvider[]>("list_saved_providers");
+    commitSavedProviders(providerList);
+    setToast(
+      lang === "zh"
+        ? `已从配置链接导入供应商“${payload.providerName}”`
+        : `Imported provider “${payload.providerName}” from share link`,
+    );
+  };
+
+  const applyComposedPrompts = async (keys: string[]) => {
+    if (keys.length === 0) {
+      await disableInstruction();
+      return;
+    }
+    await call(
+      () => invoke<ActionResult>("apply_prompt_composition", {
+        configDir: configDir || null,
+        templateKeys: keys,
+        injectionMode: promptInjectionMode,
+      }),
+      (result) => {
+        handleActionResult(result);
+        setToast(
+          keys.length === 1
+            ? (lang === "zh" ? "已切换为单条指令提示词" : "Switched to single prompt")
+            : (lang === "zh" ? `已应用 ${keys.length} 条组合提示词` : `Applied ${keys.length} composed prompts`),
+        );
+      },
+    );
   };
 
   const duplicateProvider = (row: ProviderRow) => {
@@ -3169,6 +3367,8 @@ function App() {
     providerApiKeyEditedRef.current = false;
     setProviderApiKeyVisible(false);
     setProviderCommonConfigDirty(false);
+    setProviderProxyMode("inherit");
+    setProviderProxyUrl("");
     setProviderMode("form");
   };
 
@@ -3552,6 +3752,26 @@ function App() {
       updatePhase={updater.state.phase}
       onOpenUpdate={() => setUpdatePromptOpen(true)}
       isMacRuntime={isMacRuntime}
+      sidebarFooter={sidebarRoutingSummary?.running ? (
+        <button
+          type="button"
+          className="cx-sidebar-routing-pill"
+          onClick={() => {
+            setSettingsSubTab("failover");
+            changeTab("settings");
+          }}
+          title={lang === "zh" ? "点击查看路由与故障转移状态" : "Open Routing & Failover"}
+        >
+          <i aria-hidden="true" />
+          <span>
+            {sidebarRoutingSummary.autoFailoverActive
+              ? (lang === "zh"
+                ? `故障转移运行中 (${sidebarRoutingSummary.queueCount})`
+                : `Failover active (${sidebarRoutingSummary.queueCount})`)
+              : (lang === "zh" ? "本地路由运行中" : "Local router active")}
+          </span>
+        </button>
+      ) : undefined}
       contentClassName={cx(
         tab === "sessions" && "cx-app-content--sessions",
         (
@@ -3592,6 +3812,28 @@ function App() {
           openConfigurationChecks();
         }}
       />}
+      <BatchOfficialImportModal
+        open={batchOfficialImportOpen}
+        lang={lang}
+        configDir={configDir}
+        onClose={() => setBatchOfficialImportOpen(false)}
+        onImported={(res) => {
+          setOfficialProfiles(res.profiles);
+          officialProfilesLiveRef.current = res.profiles;
+          setState(res.state);
+          setToast(res.message);
+        }}
+      />
+      <DeepLinkImportModal
+        open={deepLinkModalOpen}
+        lang={lang}
+        initialUrl={deepLinkInitialUrl}
+        onClose={() => {
+          setDeepLinkModalOpen(false);
+          setDeepLinkInitialUrl("");
+        }}
+        onConfirmSave={saveProviderFromDeepLink}
+      />
       <UpdateDialog
         open={updatePromptOpen && (Boolean(releaseInfo.hasUpdate) || isNativeUpdateDialog)}
         lang={lang}
@@ -3728,6 +3970,23 @@ function App() {
                 fetchingModels={providerModelsLoading}
                 onImportCcSwitch={importFromCcSwitch}
                 onAddProvider={openAddProvider}
+                onOpenBatchOfficialImport={() => setBatchOfficialImportOpen(true)}
+                onOpenDeepLinkImport={() => {
+                  setDeepLinkInitialUrl("");
+                  setDeepLinkModalOpen(true);
+                }}
+                onShareProviderLink={(row) => { void shareProviderLink(row); }}
+                onOpenFailoverSettings={() => {
+                  setSettingsSubTab("failover");
+                  changeTab("settings");
+                }}
+                providerLatencies={providerLatencies}
+                providerProxyMode={providerProxyMode}
+                providerProxyUrl={providerProxyUrl}
+                onProviderProxyChange={(mode, url) => {
+                  setProviderProxyMode(mode);
+                  setProviderProxyUrl(url);
+                }}
                 onLoadCcSwitchOfficial={() => void loadCcSwitchOfficial()}
                 onEnableProvider={(row) => {
                   if (row.source === "official") {
@@ -3913,6 +4172,7 @@ function App() {
               <SkillsMcpPage
                 active={tab === "skillsMcp"}
                 lang={lang}
+                configDir={configDir}
                 state={skillsMcpState}
                 loadError={skillsMcpLoadError}
                 activeTab={skillsMcpTab}
@@ -3932,6 +4192,10 @@ function App() {
                 onToggleMcp={toggleMcpEnabled}
                 noteBusyKey={skillsMcpNoteBusy}
                 onSaveNote={saveSkillsMcpNote}
+                onOnlineSkillInstalled={(res) => {
+                  setSkillsMcpState(res.state);
+                  setToast(res.message);
+                }}
               />
             )}
 
@@ -3956,6 +4220,7 @@ function App() {
                 instructionTemplates={instructionTemplates}
                 builtinPromptStatuses={builtinPromptStatus}
                 activeBuiltinTemplateId={activeBuiltinTemplateId}
+                activeTemplateKeys={state.instructionTemplateKeys ?? []}
                 orphanedBuiltinPrompt={missingActiveBuiltinTemplateId ? {
                   id: missingActiveBuiltinTemplateId,
                   title: activeInstructionTitle,
@@ -3972,6 +4237,7 @@ function App() {
                   && currentInstructionId === "custom"
                   && !savedPrompts.some((prompt) => currentInstructionFilename === prompt.filename)
                   && !(missingActiveBuiltinTemplateId && state.instructionInjectionMode !== "append")
+                  && !(state.instructionTemplateKey === "composed" && state.instructionInjectionMode !== "append")
                   ? {
                     title: lang === "zh" ? "用户原有指令提示词" : "Existing user prompt",
                     description: state.instructionInjectionMode === "append"
@@ -3987,6 +4253,7 @@ function App() {
                 onSyncBuiltinPrompts={() => refreshBuiltinPrompts()}
                 onImportPrompt={importPromptMd}
                 onAddPrompt={openAddPrompt}
+                onApplyComposedPrompts={applyComposedPrompts}
                 onInstructionModeChange={(mode) => {
                   invalidatePromptDetail();
                   setInstructionMode(mode);
@@ -4006,6 +4273,42 @@ function App() {
                   ...(field === "title" ? { id: editingPromptId || providerId(value) } : {}),
                 }))}
                 onSavePrompt={savePromptOnly}
+              />
+            )}
+
+            {state && tab === "agent" && (
+              <AgentPage
+                lang={lang}
+                configDir={configDir}
+                active={tab === "agent"}
+                availableModels={(() => {
+                  const seen = new Set<string>();
+                  const options: { value: string; label: string; badge?: string }[] = [];
+                  const pushModel = (id: string | null | undefined, label?: string, badge?: string) => {
+                    const clean = id?.trim();
+                    if (!clean || seen.has(clean)) return;
+                    seen.add(clean);
+                    options.push({ value: clean, label: label?.trim() || clean, badge });
+                  };
+                  if (state.model) {
+                    pushModel(state.model, state.model, lang === "zh" ? "当前" : "Active");
+                  }
+                  const officialList = officialModels.models.length ? officialModels.models : BUNDLED_OFFICIAL_MODELS.models;
+                  for (const m of officialList) {
+                    pushModel(
+                      m.id,
+                      m.displayName || m.id,
+                      m.isDefault ? (lang === "zh" ? "推荐" : "Default") : (lang === "zh" ? "官方" : "Official"),
+                    );
+                  }
+                  for (const provider of savedProviders) {
+                    if (provider.model) {
+                      pushModel(provider.model, provider.model, provider.providerName || (lang === "zh" ? "已保存" : "Saved"));
+                    }
+                  }
+                  return options;
+                })()}
+                onConfigChanged={() => { routingRequestRefreshRef.current(); }}
               />
             )}
 
@@ -4054,7 +4357,22 @@ function App() {
               <SettingsPage
                 lang={lang}
                 configDir={configDir}
+                activeSubTab={settingsSubTab}
+                onSubTabChange={setSettingsSubTab}
                 onChange={async () => { routingRequestRefreshRef.current(); }}
+                onSyncImported={async () => {
+                  try {
+                    const [providerList, promptList] = await Promise.all([
+                      invoke<SavedProvider[]>("list_saved_providers"),
+                      invoke<SavedPrompt[]>("list_saved_prompts"),
+                    ]);
+                    commitSavedProviders(providerList);
+                    setSavedPrompts(promptList);
+                    routingRequestRefreshRef.current();
+                  } catch {
+                    /* ignore refresh errors */
+                  }
+                }}
                 generalRequest={settingsGeneralRequest}
                 interactionBusy={loading || refreshing || Boolean(actionBusy) || restartCodexBusy || isAppUpdateBusy(updater.state.phase)}
                 onLanguageBusyChange={handleLanguageBusyChange}

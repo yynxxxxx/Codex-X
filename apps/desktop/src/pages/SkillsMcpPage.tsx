@@ -1,16 +1,24 @@
-import { memo, useId, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useId, useMemo, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import {
   AlertCircle,
+  ArrowLeft,
   Blocks,
+  Check,
+  Compass,
   Download,
+  ExternalLink,
   FolderInput,
   Loader2,
   PackageOpen,
   PencilLine,
   PlugZap,
   RefreshCw,
+  Search,
   Sparkles,
+  Star,
   Upload,
+  X,
 } from "lucide-react";
 
 import { PageTransition } from "../components/PageTransition";
@@ -21,11 +29,50 @@ import "../styles/skills-prompts-pages.css";
 export type SkillsMcpTab = "mcp" | "skills";
 export type SkillsMcpNoteKind = "mcp" | "skill";
 
+type OnlineSkillEntry = {
+  id: string;
+  name: string;
+  description: string;
+  repoOwner: string;
+  repoName: string;
+  repoBranch: string;
+  subpath: string;
+  directory: string;
+  sourceUrl: string;
+  category: string;
+  repoStars: number | null;
+  installed: boolean;
+};
+
+type OnlineSkillRepoPreset = {
+  owner: string;
+  repo: string;
+  branch: string;
+  title: string;
+  description: string;
+  htmlUrl: string;
+  stars: number | null;
+};
+
+type OnlineSkillsCatalog = {
+  featuredRepos: OnlineSkillRepoPreset[];
+  searchRepos: OnlineSkillRepoPreset[];
+  skills: OnlineSkillEntry[];
+  notice: string | null;
+};
+
+function formatStars(count: number | null | undefined): string {
+  if (count == null || !Number.isFinite(count)) return "";
+  if (count >= 1000) return `${(count / 1000).toFixed(count >= 10_000 ? 0 : 1)}k`;
+  return String(count);
+}
+
 type MaybeAsyncAction = () => void | Promise<void>;
 
 export type SkillsMcpPageProps = {
   active?: boolean;
   lang: Lang;
+  configDir?: string;
   state: SkillsMcpState | null;
   loadError?: string;
   activeTab: SkillsMcpTab;
@@ -45,6 +92,7 @@ export type SkillsMcpPageProps = {
   onToggleSkill: (id: string, enabled: boolean) => void | Promise<void>;
   onToggleMcp: (id: string, enabled: boolean) => void | Promise<void>;
   onSaveNote: (itemKind: SkillsMcpNoteKind, id: string, note: string) => Promise<boolean>;
+  onOnlineSkillInstalled?: (result: { message: string; state: SkillsMcpState }) => void;
 };
 
 type NoteTarget = {
@@ -311,6 +359,7 @@ function ImportPreviewContent({ preview, copy }: { preview: SkillsMcpImportPrevi
 export const SkillsMcpPage = memo(function SkillsMcpPage({
   active = true,
   lang,
+  configDir = "",
   state,
   loadError = "",
   activeTab,
@@ -330,11 +379,124 @@ export const SkillsMcpPage = memo(function SkillsMcpPage({
   onToggleSkill,
   onToggleMcp,
   onSaveNote,
+  onOnlineSkillInstalled,
 }: SkillsMcpPageProps) {
+  const zh = lang === "zh";
+  const tr = (cn: string, en: string) => (zh ? cn : en);
   const copy = useMemo(() => getCopy(lang), [lang]);
   void active;
   const tabId = useId();
   const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const [discoverOpen, setDiscoverOpen] = useState(false);
+  const [discoverQuery, setDiscoverQuery] = useState("");
+  const [discoverRepo, setDiscoverRepo] = useState("");
+  const [catalog, setCatalog] = useState<OnlineSkillsCatalog | null>(null);
+  const [lastSearchCatalog, setLastSearchCatalog] = useState<{ query: string; catalog: OnlineSkillsCatalog } | null>(null);
+  const [discoverBusyTarget, setDiscoverBusyTarget] = useState<string | null>(null);
+  const [discoverBusyLabel, setDiscoverBusyLabel] = useState("");
+  const discoverReqIdRef = useRef(0);
+  const discoverLoading = discoverBusyTarget !== null;
+  const [discoverError, setDiscoverError] = useState("");
+  const [discoverNotice, setDiscoverNotice] = useState("");
+  const [installingId, setInstallingId] = useState<string | null>(null);
+
+  const cancelDiscover = () => {
+    discoverReqIdRef.current += 1;
+    setDiscoverBusyTarget(null);
+    setDiscoverBusyLabel("");
+  };
+
+  const loadDiscover = async (opts?: {
+    query?: string;
+    repo?: string;
+    repoBranch?: string | null;
+    repoStars?: number | null;
+    target?: string;
+    fromSearch?: boolean;
+  }) => {
+    const reqId = ++discoverReqIdRef.current;
+    const queryVal = (opts?.query ?? discoverQuery).trim();
+    const repoVal = (opts?.repo ?? discoverRepo).trim();
+    const target = opts?.target ?? (repoVal ? `repo:${repoVal}` : queryVal ? "search" : "initial");
+
+    if (opts?.fromSearch && catalog?.searchRepos?.length) {
+      setLastSearchCatalog({ query: discoverQuery, catalog });
+    } else if (!repoVal) {
+      setLastSearchCatalog(null);
+    }
+
+    setDiscoverBusyTarget(target);
+    setDiscoverBusyLabel(
+      repoVal
+        ? tr(`正在扫描 ${repoVal} 中的 Skills…`, `Scanning Skills in ${repoVal}…`)
+        : queryVal
+          ? tr(`正在搜索“${queryVal}”…`, `Searching “${queryVal}”…`)
+          : tr("正在加载精选 Skills 目录…", "Loading curated Skills catalog…"),
+    );
+    setDiscoverError("");
+    setDiscoverNotice("");
+    try {
+      const next = await invoke<OnlineSkillsCatalog>("discover_online_skills", {
+        configDir: configDir || null,
+        query: queryVal || null,
+        repo: repoVal || null,
+        repoBranch: opts?.repoBranch ?? null,
+        repoStars: opts?.repoStars ?? null,
+      });
+      if (discoverReqIdRef.current !== reqId) return;
+      setCatalog(next);
+      if (next.notice) setDiscoverNotice(next.notice);
+    } catch (e) {
+      if (discoverReqIdRef.current !== reqId) return;
+      setDiscoverError(e instanceof Error ? e.message : String(e));
+    } finally {
+      if (discoverReqIdRef.current === reqId) {
+        setDiscoverBusyTarget(null);
+        setDiscoverBusyLabel("");
+      }
+    }
+  };
+
+  useEffect(() => {
+    if (discoverOpen && !catalog && !discoverLoading) {
+      void loadDiscover({ query: "", repo: "", target: "initial" });
+    }
+  }, [discoverOpen]);
+
+  const handleInstallOnlineSkill = async (skill: OnlineSkillEntry) => {
+    if (installingId) return;
+    setInstallingId(skill.id);
+    setDiscoverError("");
+    setDiscoverNotice("");
+    try {
+      const res = await invoke<{ message: string; state: SkillsMcpState }>("install_online_skill", {
+        configDir: configDir || null,
+        repoOwner: skill.repoOwner,
+        repoName: skill.repoName,
+        repoBranch: skill.repoBranch,
+        subpath: skill.subpath,
+        directory: skill.directory,
+      });
+      setDiscoverNotice(res.message);
+      setCatalog((prev) =>
+        prev
+          ? {
+              ...prev,
+              skills: prev.skills.map((item) =>
+                item.id === skill.id ? { ...item, installed: true } : item,
+              ),
+            }
+          : prev,
+      );
+      onOnlineSkillInstalled?.(res);
+    } catch (e) {
+      setDiscoverError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setInstallingId(null);
+    }
+  };
+
+  const visualTab: "mcp" | "skills" | "discover" = discoverOpen ? "discover" : activeTab;
   const anyBusy = Boolean(actionBusy);
   const importBusy = actionBusy === "importExistingSkillsMcp";
   const activeItems = activeTab === "mcp" ? state?.mcpServers ?? [] : state?.skills ?? [];
@@ -421,37 +583,329 @@ export const SkillsMcpPage = memo(function SkillsMcpPage({
       ) : (
         <>
           <div className="cx-skills-tabs" role="tablist" aria-label="Skills and MCP">
-            {(["mcp", "skills"] as const).map((value, index, tabs) => (
+            {(["mcp", "skills", "discover"] as const).map((value, index, tabs) => (
               <button
                 key={value}
                 ref={(element) => { tabRefs.current[index] = element; }}
                 id={`${tabId}-${value}-tab`}
                 type="button"
                 role="tab"
-                aria-selected={activeTab === value}
-                tabIndex={activeTab === value ? 0 : -1}
+                aria-selected={visualTab === value}
+                tabIndex={visualTab === value ? 0 : -1}
                 aria-controls={`${tabId}-${value}-panel`}
-                className={cx("cx-skills-tab", activeTab === value && "cx-skills-tab--active")}
-                onClick={() => onTabChange(value)}
+                className={cx("cx-skills-tab", visualTab === value && "cx-skills-tab--active")}
+                onClick={() => {
+                  if (value === "discover") {
+                    setDiscoverOpen(true);
+                  } else {
+                    setDiscoverOpen(false);
+                    onTabChange(value);
+                  }
+                }}
                 onKeyDown={(event) => {
                   if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
                   event.preventDefault();
                   const next = event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 : (index + (event.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length;
-                  onTabChange(tabs[next]);
+                  const target = tabs[next];
+                  if (target === "discover") {
+                    setDiscoverOpen(true);
+                  } else {
+                    setDiscoverOpen(false);
+                    onTabChange(target);
+                  }
                   tabRefs.current[next]?.focus();
                 }}
               >
-                {value === "mcp" ? "MCP" : "Skills"} <span>{value === "mcp" ? state.mcpServers.length : state.skills.length}</span>
+                {value === "mcp" ? (
+                  <>MCP <span>{state.mcpServers.length}</span></>
+                ) : value === "skills" ? (
+                  <>Skills <span>{state.skills.length}</span></>
+                ) : (
+                  <><Compass size={14} aria-hidden="true" /> {tr("在线发现", "Discover")}</>
+                )}
               </button>
             ))}
           </div>
 
           <p className="cx-skills-help">
             <span aria-hidden="true" />
-            {activeTab === "mcp" ? copy.mcpHelp(state.mcpServers.length) : copy.skillsHelp(state.skills.length)}
+            {visualTab === "discover"
+              ? tr(
+                  "浏览精选官方 Skills 或输入任意 GitHub 仓库（如 openai/skills）一键扫描安装，安装后支持自动检查更新。",
+                  "Browse curated official Skills or scan any GitHub repo (e.g. openai/skills) for 1-click install with automatic update checks.",
+                )
+              : activeTab === "mcp"
+                ? copy.mcpHelp(state.mcpServers.length)
+                : copy.skillsHelp(state.skills.length)}
           </p>
 
-          <PageTransition pageKey={`skills-mcp:${activeTab}`}>
+          <PageTransition pageKey={`skills-mcp:${visualTab}`}>
+            {visualTab === "discover" ? (
+              <section
+                id={`${tabId}-discover-panel`}
+                role="tabpanel"
+                aria-labelledby={`${tabId}-discover-tab`}
+                className="cx-skills-list-panel cx-discover-panel"
+              >
+                <div className="cx-discover-bar">
+                  <div className="cx-discover-input-group">
+                    <Search size={15} aria-hidden="true" />
+                    <input
+                      type="text"
+                      value={discoverQuery}
+                      placeholder={tr("搜索关键词（如 security / react / pdf）…", "Search curated skills (e.g. security, react, pdf)…")}
+                      onChange={(e) => setDiscoverQuery(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          setDiscoverRepo("");
+                          void loadDiscover({ query: discoverQuery, repo: "", target: "search" });
+                        }
+                      }}
+                    />
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      disabled={discoverLoading}
+                      icon={discoverBusyTarget === "search" ? <Loader2 size={14} className="cx-skills-spin" /> : undefined}
+                      onClick={() => {
+                        setDiscoverRepo("");
+                        void loadDiscover({ query: discoverQuery, repo: "", target: "search" });
+                      }}
+                    >
+                      {discoverBusyTarget === "search" ? tr("搜索中…", "Searching…") : tr("搜索", "Search")}
+                    </Button>
+                  </div>
+                  <div className="cx-discover-input-group">
+                    <input
+                      type="text"
+                      value={discoverRepo}
+                      placeholder={tr("或输入 GitHub 仓库：owner/repo", "Or scan GitHub repo: owner/repo")}
+                      onChange={(e) => setDiscoverRepo(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && discoverRepo.trim()) {
+                          void loadDiscover({ query: "", repo: discoverRepo, target: "repo-input" });
+                        }
+                      }}
+                    />
+                    <Button
+                      size="sm"
+                      disabled={discoverLoading || !discoverRepo.trim()}
+                      icon={discoverBusyTarget === "repo-input" ? <Loader2 size={14} className="cx-skills-spin" /> : undefined}
+                      onClick={() => void loadDiscover({ query: "", repo: discoverRepo, target: "repo-input" })}
+                    >
+                      {discoverBusyTarget === "repo-input" ? tr("扫描中…", "Scanning…") : tr("扫描仓库", "Scan repo")}
+                    </Button>
+                  </div>
+                </div>
+
+                {catalog?.featuredRepos.length ? (
+                  <div className="cx-discover-repos">
+                    <span>{tr("热门官方仓库：", "Featured repos:")}</span>
+                    {catalog.featuredRepos.map((repo) => (
+                      <button
+                        key={`${repo.owner}/${repo.repo}`}
+                        type="button"
+                        className="cx-discover-repo-chip"
+                        title={repo.description}
+                        disabled={discoverLoading}
+                        onClick={() => {
+                          const spec = `${repo.owner}/${repo.repo}`;
+                          setDiscoverRepo(spec);
+                          void loadDiscover({
+                            query: "",
+                            repo: spec,
+                            repoBranch: repo.branch,
+                            repoStars: repo.stars,
+                            target: `featured:${spec}`,
+                          });
+                        }}
+                      >
+                        {repo.owner}/{repo.repo}
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
+
+                {discoverLoading && discoverBusyLabel && (
+                  <div className="cx-discover-status-bar" role="status">
+                    <Loader2 size={14} className="cx-skills-spin" aria-hidden="true" />
+                    <span>{discoverBusyLabel}</span>
+                    <button
+                      type="button"
+                      className="cx-discover-cancel-btn"
+                      onClick={cancelDiscover}
+                    >
+                      <X size={13} aria-hidden="true" />
+                      {tr("取消", "Cancel")}
+                    </button>
+                  </div>
+                )}
+
+                {!discoverLoading && lastSearchCatalog && !catalog?.searchRepos?.length && (
+                  <div className="cx-discover-back-bar">
+                    <button
+                      type="button"
+                      className="cx-discover-back-btn"
+                      onClick={() => {
+                        setDiscoverQuery(lastSearchCatalog.query);
+                        setDiscoverRepo("");
+                        setCatalog(lastSearchCatalog.catalog);
+                        setLastSearchCatalog(null);
+                        setDiscoverError("");
+                        setDiscoverNotice("");
+                      }}
+                    >
+                      <ArrowLeft size={14} aria-hidden="true" />
+                      {tr(
+                        `返回“${lastSearchCatalog.query}”的仓库搜索结果 (${lastSearchCatalog.catalog.searchRepos.length})`,
+                        `Back to search results for “${lastSearchCatalog.query}” (${lastSearchCatalog.catalog.searchRepos.length})`,
+                      )}
+                    </button>
+                  </div>
+                )}
+
+                {discoverError && (
+                  <p className="cx-discover-msg cx-discover-msg--error" role="alert">
+                    <AlertCircle size={15} /> {discoverError}
+                  </p>
+                )}
+                {discoverNotice && (
+                  <p className="cx-discover-msg cx-discover-msg--ok" role="status">
+                    <Check size={15} /> {discoverNotice}
+                  </p>
+                )}
+
+                <div className="cx-skills-list cx-discover-list">
+                  {discoverLoading && !catalog ? (
+                    <div className="cx-skills-empty cx-skills-empty--loading">
+                      <Loader2 size={20} className="cx-skills-spin" />
+                      <span>{tr("正在加载 Skills 目录…", "Loading Skills catalog…")}</span>
+                    </div>
+                  ) : (!catalog?.skills.length && !catalog?.searchRepos?.length) ? (
+                    <div className="cx-skills-empty">
+                      <Compass size={22} />
+                      <span>{tr("没有匹配的 Skill 或仓库，试试更换关键词或直接输入 GitHub 仓库 owner/repo。", "No matching skills or repos found. Try another keyword or scan owner/repo directly.")}</span>
+                    </div>
+                  ) : (
+                    <>
+                      {catalog.searchRepos?.length ? (
+                        <div className="cx-discover-section">
+                          <h4 className="cx-discover-section-title">
+                            {tr(`GitHub 相关仓库（共 ${catalog.searchRepos.length} 个，点击扫描内含 Skills）`, `GitHub repositories (${catalog.searchRepos.length}) — click to scan Skills`)}
+                          </h4>
+                          {catalog.searchRepos.map((repo) => {
+                            const spec = `${repo.owner}/${repo.repo}`;
+                            const isThisScanning = discoverBusyTarget === `repo:${spec}`;
+                            return (
+                              <article key={`repo-${spec}`} className="cx-discover-card">
+                                <div className="cx-discover-card-copy">
+                                  <div className="cx-discover-card-head">
+                                    <strong>{spec}</strong>
+                                    {repo.stars !== null && (
+                                      <span className="cx-discover-stars" title={`GitHub Stars: ${repo.stars}`}>
+                                        <Star size={11} aria-hidden="true" />
+                                        {formatStars(repo.stars)}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <p>{repo.description || tr("点击右侧扫描此仓库中的所有 SKILL.md", "Scan this repository for SKILL.md packages")}</p>
+                                </div>
+                                <div className="cx-discover-card-actions">
+                                  <IconButton
+                                    size="sm"
+                                    variant="ghost"
+                                    label={tr("在 GitHub 打开仓库", "Open on GitHub")}
+                                    icon={<ExternalLink size={14} />}
+                                    onClick={() => void invoke("open_url", { url: repo.htmlUrl })}
+                                  />
+                                  <Button
+                                    size="sm"
+                                    variant="secondary"
+                                    disabled={discoverLoading}
+                                    icon={isThisScanning ? <Loader2 size={14} className="cx-skills-spin" /> : undefined}
+                                    onClick={() => {
+                                      setDiscoverRepo(spec);
+                                      void loadDiscover({
+                                        query: "",
+                                        repo: spec,
+                                        repoBranch: repo.branch,
+                                        repoStars: repo.stars,
+                                        target: `repo:${spec}`,
+                                        fromSearch: true,
+                                      });
+                                    }}
+                                  >
+                                    {isThisScanning ? tr("扫描中…", "Scanning…") : tr("扫描 Skills", "Scan Skills")}
+                                  </Button>
+                                </div>
+                              </article>
+                            );
+                          })}
+                        </div>
+                      ) : null}
+
+                      {catalog.skills.length > 0 && (
+                        <div className="cx-discover-section">
+                          {catalog.searchRepos?.length ? (
+                            <h4 className="cx-discover-section-title">
+                              {tr("精选 Skills", "Curated Skills")}
+                            </h4>
+                          ) : null}
+                          {catalog.skills.map((item) => (
+                            <article key={item.id} className="cx-discover-card">
+                              <div className="cx-discover-card-copy">
+                                <div className="cx-discover-card-head">
+                                  <strong>{item.name}</strong>
+                                  <span className="cx-discover-cat">{item.category}</span>
+                                  {item.repoStars !== null && (
+                                    <span className="cx-discover-stars" title={`GitHub Stars: ${item.repoStars}`}>
+                                      <Star size={11} aria-hidden="true" />
+                                      {formatStars(item.repoStars)}
+                                    </span>
+                                  )}
+                                  <code>{item.directory}</code>
+                                </div>
+                                <p>{item.description || `${item.repoOwner}/${item.repoName}`}</p>
+                              </div>
+                              <div className="cx-discover-card-actions">
+                                <IconButton
+                                  size="sm"
+                                  variant="ghost"
+                                  label={tr("在 GitHub 查看源码", "View on GitHub")}
+                                  icon={<ExternalLink size={14} />}
+                                  onClick={() => void invoke("open_url", { url: item.sourceUrl })}
+                                />
+                                <Button
+                                  size="sm"
+                                  variant={item.installed ? "secondary" : "primary"}
+                                  disabled={Boolean(installingId)}
+                                  icon={
+                                    installingId === item.id ? (
+                                      <Loader2 size={14} className="cx-skills-spin" />
+                                    ) : item.installed ? (
+                                      <Check size={14} />
+                                    ) : (
+                                      <Download size={14} />
+                                    )
+                                  }
+                                  onClick={() => void handleInstallOnlineSkill(item)}
+                                >
+                                  {installingId === item.id
+                                    ? tr("安装中…", "Installing…")
+                                    : item.installed
+                                      ? tr("重新安装", "Reinstall")
+                                      : tr("一键安装", "Install")}
+                                </Button>
+                              </div>
+                            </article>
+                          ))}
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+              </section>
+            ) : (
             <section
               id={`${tabId}-${activeTab}-panel`}
               role="tabpanel"
@@ -501,6 +955,7 @@ export const SkillsMcpPage = memo(function SkillsMcpPage({
                 ))}
               </div>
             </section>
+            )}
           </PageTransition>
 
           {state.warnings.length > 0 && (

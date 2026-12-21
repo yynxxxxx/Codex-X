@@ -168,11 +168,13 @@ fn quota_headers(credentials: &OfficialProfileQuotaCredentials) -> Result<Header
 
 fn quota_client() -> Result<Client> {
     ensure_crypto_provider();
-    Client::builder()
+    let policy = crate::network_proxy::effective_global_proxy();
+    let builder = Client::builder()
         .https_only(true)
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(15))
-        .connect_timeout(Duration::from_secs(5))
+        .connect_timeout(Duration::from_secs(5));
+    crate::network_proxy::apply_blocking_proxy(builder, &policy, None)?
         .build()
         .map_err(|_| config_error("官方账号查询客户端初始化失败"))
 }

@@ -764,7 +764,7 @@ pub(crate) fn builtin_prompt_status_inner() -> Result<Vec<BuiltinPromptStatus>> 
 }
 
 pub(crate) fn refresh_builtin_prompts_with_active(
-    active_remote_builtin_prompt_id: impl FnOnce() -> Option<String>,
+    active_remote_builtin_prompt_ids: impl FnOnce() -> HashSet<String>,
 ) -> Result<Vec<BuiltinPromptStatus>> {
     let _sync_guard = BUILTIN_PROMPT_SYNC_LOCK
         .lock()
@@ -830,7 +830,7 @@ pub(crate) fn refresh_builtin_prompts_with_active(
                 }
             }
         }
-        if let Some(active_id) = active_remote_builtin_prompt_id() {
+        for active_id in active_remote_builtin_prompt_ids() {
             if !remote_ids.contains(&active_id) {
                 if let Some(cache) = cached_builtin_prompt(&active_id)? {
                     if !statuses.iter().any(|status| status.id == active_id) {

@@ -5,6 +5,7 @@ import {
   BarChart3,
   Download,
   ExternalLink,
+  Globe,
   Globe2,
   Loader2,
   Power,
@@ -18,9 +19,12 @@ import { PageTransition } from "../components/PageTransition";
 import { Button, ModalShell } from "../components/ui";
 import { UsageStatisticsPage } from "./UsageStatisticsPage";
 import { ProviderFailoverPage } from "./ProviderFailoverPage";
+import { ProxySyncPanel } from "../components/ProxySyncPanel";
 import type { CodexLanguageStatus } from "../codexLanguageTypes";
 import { CodexLanguageControl } from "../components/CodexLanguageControl";
 import "../styles/utility-pages.css";
+
+export type SettingsSubTab = "general" | "network" | "usage" | "failover";
 
 export type UtilityLanguage = "zh" | "en";
 export type UtilityStatusTone = "neutral" | "success" | "warning" | "error";
@@ -120,8 +124,11 @@ export type SettingsPageProps = {
   onLanguageBusyChange?: (busy: boolean) => void;
   onCodexLanguageSaved?: (status: CodexLanguageStatus) => void;
   generalRequest?: number;
+  activeSubTab?: SettingsSubTab;
+  onSubTabChange?: (tab: SettingsSubTab) => void;
   configHealthStatus?: ReactNode;
   onChange?: () => void | Promise<void>;
+  onSyncImported?: () => void | Promise<void>;
 };
 
 // PageTransition keeps the previous content during its exit animation. Context
@@ -176,13 +183,29 @@ export function SettingsPage({
   onLanguageBusyChange,
   onCodexLanguageSaved,
   generalRequest = 0,
+  activeSubTab,
+  onSubTabChange,
   configHealthStatus,
   onChange,
+  onSyncImported,
 }: SettingsPageProps) {
-  const [tab, setTab] = useState<"general" | "usage" | "failover">("general");
-  useEffect(() => { setTab("general"); }, [generalRequest]);
+  const [internalTab, setInternalTab] = useState<SettingsSubTab>("general");
+  const tab = activeSubTab ?? internalTab;
+  const setTab = (next: SettingsSubTab) => {
+    setInternalTab(next);
+    onSubTabChange?.(next);
+  };
+  useEffect(() => {
+    if (generalRequest > 0) setTab("general");
+  }, [generalRequest]);
   const [usageOpened, setUsageOpened] = useState(false);
   const [failoverOpened, setFailoverOpened] = useState(false);
+  const [networkOpened, setNetworkOpened] = useState(false);
+  useEffect(() => {
+    if (tab === "usage") setUsageOpened(true);
+    if (tab === "failover") setFailoverOpened(true);
+    if (tab === "network") setNetworkOpened(true);
+  }, [tab]);
   const tabId = useId();
   const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const [restartConfirmOpen, setRestartConfirmOpen] = useState(false);
@@ -198,16 +221,33 @@ export function SettingsPage({
     <section className="cx-utility cx-page cx-page--settings">
       <PageHeader eyebrow={copy.eyebrow} title={copy.title} />
       <div className="cx-settings-tabs" role="tablist" aria-label={lang === "zh" ? "设置页面" : "Settings pages"}>
-        {(["general", "usage", "failover"] as const).map((value, index, tabs) => {
-          const Icon = value === "general" ? SlidersHorizontal : value === "usage" ? BarChart3 : Shuffle;
-          const select = () => { setTab(value); if (value === "usage") setUsageOpened(true); if (value === "failover") setFailoverOpened(true); };
+        {(["general", "network", "usage", "failover"] as const).map((value, index, tabs) => {
+          const Icon =
+            value === "general"
+              ? SlidersHorizontal
+              : value === "network"
+                ? Globe
+                : value === "usage"
+                  ? BarChart3
+                  : Shuffle;
+          const select = () => {
+            setTab(value);
+          };
+          const label =
+            value === "general"
+              ? (lang === "zh" ? "通用设置" : "General")
+              : value === "network"
+                ? (lang === "zh" ? "代理与同步" : "Proxy & Sync")
+                : value === "usage"
+                  ? (lang === "zh" ? "用量与费用" : "Usage & Cost")
+                  : (lang === "zh" ? "路由与故障转移" : "Routing & failover");
           return <button key={value} ref={(element) => { tabRefs.current[index] = element; }} type="button" role="tab" id={`${tabId}-${value}-tab`} aria-controls={`${tabId}-${value}-panel`} aria-selected={tab === value} tabIndex={tab === value ? 0 : -1} className="cx-settings-tab" onClick={select} onKeyDown={(event) => {
             if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
             event.preventDefault();
             const next = event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 : (index + (event.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length;
             tabRefs.current[next]?.click();
             tabRefs.current[next]?.focus();
-          }}><Icon size={14} aria-hidden="true" />{value === "general" ? (lang === "zh" ? "通用设置" : "General") : value === "usage" ? (lang === "zh" ? "用量统计" : "Usage statistics") : (lang === "zh" ? "路由与故障转移" : "Routing & failover")}</button>;
+          }}><Icon size={14} aria-hidden="true" />{label}</button>;
         })}
       </div>
       <SettingsUsageActiveContext.Provider value={active && tab === "usage"}>
@@ -287,6 +327,9 @@ export function SettingsPage({
             />
           </div>
 
+          <div className="cx-settings-panel" role="tabpanel" id={`${tabId}-network-panel`} aria-labelledby={`${tabId}-network-tab`} hidden={tab !== "network"}>
+            {networkOpened && <ProxySyncPanel lang={lang} active={active && tab === "network"} onSyncImported={onSyncImported} />}
+          </div>
           <div className="cx-settings-panel" role="tabpanel" id={`${tabId}-usage-panel`} aria-labelledby={`${tabId}-usage-tab`} hidden={tab !== "usage"}>
             {usageOpened && <SettingsUsagePanel lang={lang} configDir={configDir} />}
           </div>

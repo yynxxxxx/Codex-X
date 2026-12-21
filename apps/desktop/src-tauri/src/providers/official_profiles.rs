@@ -24,6 +24,8 @@ use base64::Engine;
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 pub(crate) const DEFAULT_OFFICIAL_PROFILE_ID: &str = "openai-official";
@@ -1066,6 +1068,426 @@ pub(crate) fn delete_official_profile_inner(
     })
 }
 
+const MAX_BATCH_IMPORT_ITEMS: usize = 200;
+const MAX_BATCH_IMPORT_BYTES: usize = 8 * 1024 * 1024;
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct OfficialProfileImportCandidate {
+    pub(crate) source_name: Option<String>,
+    pub(crate) provider_name: Option<String>,
+    pub(crate) auth_json: String,
+    pub(crate) model: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct OfficialProfileImportPreviewItem {
+    pub(crate) index: usize,
+    pub(crate) source_name: Option<String>,
+    pub(crate) suggested_name: String,
+    pub(crate) status: String,
+    pub(crate) email: Option<String>,
+    pub(crate) plan_type: Option<String>,
+    pub(crate) existing_profile_id: Option<String>,
+    pub(crate) existing_profile_name: Option<String>,
+    pub(crate) error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct OfficialProfileImportPreview {
+    pub(crate) items: Vec<OfficialProfileImportPreviewItem>,
+    pub(crate) new_count: usize,
+    pub(crate) duplicate_count: usize,
+    pub(crate) invalid_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct OfficialProfileBatchImportResult {
+    pub(crate) imported_count: usize,
+    pub(crate) updated_count: usize,
+    pub(crate) skipped_count: usize,
+    pub(crate) failed_count: usize,
+    pub(crate) message: String,
+    pub(crate) profiles: Vec<OfficialProfileSummary>,
+    pub(crate) state: crate::state::CodexState,
+}
+
+fn sha256_hex(input: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(input.as_bytes());
+    format!("{:x}", hasher.finalize())
+}
+
+fn official_auth_dedup_key(auth: &Value) -> Option<String> {
+    if is_chatgpt_auth(auth) {
+        if let Some(account_id) = auth
+            .get("tokens")
+            .and_then(|t| t.get("account_id"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(format!("account:{}", account_id.to_ascii_lowercase()));
+        }
+        let metadata = auth_display_metadata(auth);
+        if let Some(email) = metadata.email {
+            return Some(format!("email:{}", email.to_ascii_lowercase()));
+        }
+        if let Some(token) = auth
+            .get("tokens")
+            .and_then(|t| t.get("access_token"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(format!("token:{}", sha256_hex(token)));
+        }
+    }
+    if let Some(api_key) = auth
+        .get("OPENAI_API_KEY")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Some(format!("apikey:{}", sha256_hex(api_key)));
+    }
+    None
+}
+
+fn suggest_import_name(
+    candidate: &OfficialProfileImportCandidate,
+    email: Option<&str>,
+    index: usize,
+) -> String {
+    let raw = candidate
+        .provider_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .or_else(|| email.map(ToString::to_string))
+        .or_else(|| {
+            candidate
+                .source_name
+                .as_deref()
+                .and_then(|name| Path::new(name).file_stem().and_then(|s| s.to_str()))
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+        })
+        .unwrap_or_else(|| format!("OpenAI 账号 {}", index + 1));
+    let truncated: String = raw.chars().take(100).collect();
+    if truncated.trim().is_empty() {
+        format!("OpenAI 账号 {}", index + 1)
+    } else {
+        truncated.trim().to_string()
+    }
+}
+
+fn validate_batch_bounds(items: &[OfficialProfileImportCandidate]) -> Result<()> {
+    if items.is_empty() {
+        return Err(CodexxError::Config("请至少提供一个官方账号 JSON".into()));
+    }
+    if items.len() > MAX_BATCH_IMPORT_ITEMS {
+        return Err(CodexxError::Config(format!(
+            "单次最多批量导入 {MAX_BATCH_IMPORT_ITEMS} 个官方账号"
+        )));
+    }
+    let total_bytes: usize = items.iter().map(|item| item.auth_json.len()).sum();
+    if total_bytes > MAX_BATCH_IMPORT_BYTES {
+        return Err(CodexxError::Config("批量导入内容总大小超过 8 MiB 限制".into()));
+    }
+    Ok(())
+}
+
+fn existing_official_dedup_map(codex_dir: &Path) -> Result<HashMap<String, (String, String)>> {
+    let summaries = list_official_profiles_inner(Some(codex_dir.display().to_string()))?;
+    let mut existing = HashMap::new();
+    for summary in summaries {
+        if let Ok(Some(auth)) = profile_owned_auth(codex_dir, &summary.id) {
+            if let Some(key) = official_auth_dedup_key(&auth) {
+                existing.insert(key, (summary.id, summary.provider_name));
+            }
+        }
+    }
+    Ok(existing)
+}
+
+pub(crate) fn preview_official_profiles_import_inner(
+    config_dir: Option<String>,
+    items: Vec<OfficialProfileImportCandidate>,
+) -> Result<OfficialProfileImportPreview> {
+    validate_batch_bounds(&items)?;
+    let codex_dir = resolve_codex_dir(config_dir)?;
+    ensure_directory(&codex_dir)?;
+    let existing = existing_official_dedup_map(&codex_dir)?;
+    let mut seen_in_batch = HashSet::new();
+    let mut preview_items = Vec::with_capacity(items.len());
+    let mut new_count = 0usize;
+    let mut duplicate_count = 0usize;
+    let mut invalid_count = 0usize;
+
+    for (index, item) in items.iter().enumerate() {
+        let parsed = match parse_auth(&item.auth_json) {
+            Ok(Some(auth)) => auth,
+            Ok(None) => {
+                invalid_count += 1;
+                preview_items.push(OfficialProfileImportPreviewItem {
+                    index,
+                    source_name: item.source_name.clone(),
+                    suggested_name: suggest_import_name(item, None, index),
+                    status: "invalid".into(),
+                    email: None,
+                    plan_type: None,
+                    existing_profile_id: None,
+                    existing_profile_name: None,
+                    error: Some("认证 JSON 为空".into()),
+                });
+                continue;
+            }
+            Err(err) => {
+                invalid_count += 1;
+                preview_items.push(OfficialProfileImportPreviewItem {
+                    index,
+                    source_name: item.source_name.clone(),
+                    suggested_name: suggest_import_name(item, None, index),
+                    status: "invalid".into(),
+                    email: None,
+                    plan_type: None,
+                    existing_profile_id: None,
+                    existing_profile_name: None,
+                    error: Some(err.to_string()),
+                });
+                continue;
+            }
+        };
+        let meta = auth_display_metadata(&parsed);
+        let suggested_name = suggest_import_name(item, meta.email.as_deref(), index);
+        let dedup_key = official_auth_dedup_key(&parsed);
+        if let Some(key) = dedup_key.as_ref() {
+            if !seen_in_batch.insert(key.clone()) {
+                duplicate_count += 1;
+                preview_items.push(OfficialProfileImportPreviewItem {
+                    index,
+                    source_name: item.source_name.clone(),
+                    suggested_name,
+                    status: "duplicate_in_batch".into(),
+                    email: meta.email,
+                    plan_type: meta.plan_type,
+                    existing_profile_id: None,
+                    existing_profile_name: None,
+                    error: None,
+                });
+                continue;
+            }
+            if let Some((existing_id, existing_name)) = existing.get(key) {
+                duplicate_count += 1;
+                preview_items.push(OfficialProfileImportPreviewItem {
+                    index,
+                    source_name: item.source_name.clone(),
+                    suggested_name,
+                    status: "duplicate_existing".into(),
+                    email: meta.email,
+                    plan_type: meta.plan_type,
+                    existing_profile_id: Some(existing_id.clone()),
+                    existing_profile_name: Some(existing_name.clone()),
+                    error: None,
+                });
+                continue;
+            }
+        }
+        new_count += 1;
+        preview_items.push(OfficialProfileImportPreviewItem {
+            index,
+            source_name: item.source_name.clone(),
+            suggested_name,
+            status: "new".into(),
+            email: meta.email,
+            plan_type: meta.plan_type,
+            existing_profile_id: None,
+            existing_profile_name: None,
+            error: None,
+        });
+    }
+
+    Ok(OfficialProfileImportPreview {
+        items: preview_items,
+        new_count,
+        duplicate_count,
+        invalid_count,
+    })
+}
+
+pub(crate) fn import_official_profiles_inner(
+    config_dir: Option<String>,
+    items: Vec<OfficialProfileImportCandidate>,
+    on_duplicate: Option<String>,
+) -> Result<OfficialProfileBatchImportResult> {
+    validate_batch_bounds(&items)?;
+    let update_duplicates = match on_duplicate.as_deref().map(str::trim) {
+        None | Some("") | Some("skip") => false,
+        Some("update") => true,
+        Some(_) => {
+            return Err(CodexxError::Config(
+                "重复账号策略仅支持 skip 或 update".into(),
+            ))
+        }
+    };
+    let codex_dir = resolve_codex_dir(config_dir)?;
+    ensure_directory(&codex_dir)?;
+    let _lock = acquire_live_config_lock(&codex_dir)?;
+    migrate_legacy_prompt_config_locked(&codex_dir)?;
+
+    let existing = existing_official_dedup_map(&codex_dir)?;
+    let live_is_official = live_config_is_official(&codex_dir)?;
+    let selected_id = selected_profile_id(&codex_dir)?;
+    let mut seen_in_batch = HashSet::new();
+
+    struct PlannedOp {
+        id: String,
+        name: String,
+        config: String,
+        model: Option<String>,
+        auth: Value,
+        is_update: bool,
+        is_live_current: bool,
+    }
+
+    let mut planned = Vec::new();
+    let mut skipped_count = 0usize;
+    let mut failed_count = 0usize;
+
+    for (index, item) in items.iter().enumerate() {
+        let parsed = match parse_auth(&item.auth_json) {
+            Ok(Some(auth)) => auth,
+            _ => {
+                failed_count += 1;
+                continue;
+            }
+        };
+        let meta = auth_display_metadata(&parsed);
+        let name = normalize_name(&suggest_import_name(item, meta.email.as_deref(), index))?;
+        let dedup_key = official_auth_dedup_key(&parsed);
+        if let Some(key) = dedup_key.as_ref() {
+            if !seen_in_batch.insert(key.clone()) {
+                skipped_count += 1;
+                continue;
+            }
+            if let Some((existing_id, existing_name)) = existing.get(key) {
+                if !update_duplicates {
+                    skipped_count += 1;
+                    continue;
+                }
+                let existing_detail = detail(&codex_dir, existing_id)?;
+                let target_model = item
+                    .model
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .or(existing_detail.profile.model.as_deref());
+                let (config, model) = validate_official_config_text(
+                    &codex_dir,
+                    &existing_detail.config_text,
+                    target_model,
+                )?;
+                let final_name = item
+                    .provider_name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(normalize_name)
+                    .transpose()?
+                    .unwrap_or_else(|| existing_name.clone());
+                planned.push(PlannedOp {
+                    id: existing_id.clone(),
+                    name: final_name,
+                    config,
+                    model,
+                    auth: parsed,
+                    is_update: true,
+                    is_live_current: live_is_official && existing_id == &selected_id,
+                });
+                continue;
+            }
+        }
+        let target_model = item.model.as_deref().filter(|s| !s.trim().is_empty());
+        let raw_config = build_official_config_text(&codex_dir, target_model, target_model.is_none())?;
+        let (config, model) = validate_official_config_text(&codex_dir, &raw_config, target_model)?;
+        planned.push(PlannedOp {
+            id: new_profile_id(),
+            name,
+            config,
+            model,
+            auth: parsed,
+            is_update: false,
+            is_live_current: false,
+        });
+    }
+
+    let mut imported_count = 0usize;
+    let mut updated_count = 0usize;
+
+    if !planned.is_empty() {
+        with_mutation(&codex_dir, |mutation| {
+            let mut db_writes = Vec::with_capacity(planned.len());
+            for op in &planned {
+                if op.is_live_current {
+                    let live_before = read_live_file_snapshot(&codex_dir)?;
+                    let (_backup_id, live) = apply_official_config_with_snapshot_locked(
+                        &codex_dir,
+                        Some(&op.config),
+                        op.model.as_deref(),
+                        op.model.is_none(),
+                        LiveAuthAction::Replace(op.auth.clone()),
+                        "batch-update-official-profile",
+                        live_before,
+                    )?;
+                    mutation.live = Some(live);
+                }
+                mutation.snapshot(&op.id, || {
+                    write_official_profile_snapshot(
+                        &codex_dir,
+                        &op.id,
+                        Some(op.config.clone()),
+                        op.model.clone(),
+                        Some(op.auth.clone()),
+                    )
+                })?;
+                db_writes.push((op.id.clone(), op.name.clone()));
+                if op.is_update {
+                    updated_count += 1;
+                } else {
+                    imported_count += 1;
+                }
+            }
+            mutation.update_store(|conn| {
+                for (id, name) in &db_writes {
+                    store_profile(conn, &codex_dir, id, name)?;
+                }
+                Ok(())
+            })?;
+            Ok(())
+        })?;
+    }
+
+    let profiles = list_official_profiles_inner(Some(codex_dir.display().to_string()))?;
+    let state = build_state_after_migration(codex_dir)?;
+    let message = format!(
+        "批量导入完成：新增 {imported_count} 个，更新 {updated_count} 个，跳过重复 {skipped_count} 个，无效 {failed_count} 个"
+    );
+    Ok(OfficialProfileBatchImportResult {
+        imported_count,
+        updated_count,
+        skipped_count,
+        failed_count,
+        message,
+        profiles,
+        state,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1098,6 +1520,90 @@ mod tests {
             "e30.{}.fixture-signature",
             base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(claims.to_string())
         )
+    }
+
+    #[test]
+    fn batch_official_profile_import_deduplicates_skips_and_updates_without_activating() {
+        let _guard = crate::app_db::test_db_guard();
+        let dir = test_home("batch-import");
+        let scope = Some(dir.display().to_string());
+        write_text(&config_path(&dir), &config("live")).unwrap();
+        write_json(&auth_path(&dir), &auth("live")).unwrap();
+        let live_auth_before = fs::read(auth_path(&dir)).unwrap();
+
+        let item_a = OfficialProfileImportCandidate {
+            source_name: Some("team-a.json".into()),
+            provider_name: Some("Team A".into()),
+            auth_json: auth("alpha").to_string(),
+            model: None,
+        };
+        let item_a_dup = OfficialProfileImportCandidate {
+            source_name: Some("team-a-copy.json".into()),
+            provider_name: Some("Team A Dup".into()),
+            auth_json: auth("alpha").to_string(),
+            model: None,
+        };
+        let item_bad = OfficialProfileImportCandidate {
+            source_name: Some("broken.json".into()),
+            provider_name: None,
+            auth_json: "{not valid".into(),
+            model: None,
+        };
+        let item_apikey = OfficialProfileImportCandidate {
+            source_name: Some("key.json".into()),
+            provider_name: Some("Official API Key".into()),
+            auth_json: json!({"auth_mode": "apikey", "OPENAI_API_KEY": "sk-test-123456"}).to_string(),
+            model: None,
+        };
+
+        let preview = preview_official_profiles_import_inner(
+            scope.clone(),
+            vec![
+                item_a.clone(),
+                item_a_dup.clone(),
+                item_bad.clone(),
+                item_apikey.clone(),
+            ],
+        )
+        .expect("preview batch");
+        assert_eq!(preview.new_count, 2);
+        assert_eq!(preview.duplicate_count, 1);
+        assert_eq!(preview.invalid_count, 1);
+
+        let result = import_official_profiles_inner(
+            scope.clone(),
+            vec![item_a.clone(), item_a_dup, item_bad, item_apikey],
+            Some("skip".into()),
+        )
+        .expect("import batch");
+        assert_eq!(result.imported_count, 2);
+        assert_eq!(result.updated_count, 0);
+        assert_eq!(result.skipped_count, 1);
+        assert_eq!(result.failed_count, 1);
+        // Live auth.json must not have been overwritten (activate = false).
+        assert_eq!(fs::read(auth_path(&dir)).unwrap(), live_auth_before);
+
+        // Second preview detects existing duplicate
+        let preview2 = preview_official_profiles_import_inner(scope.clone(), vec![item_a.clone()])
+            .expect("second preview");
+        assert_eq!(preview2.new_count, 0);
+        assert_eq!(preview2.duplicate_count, 1);
+        assert_eq!(preview2.items[0].status, "duplicate_existing");
+
+        // Update mode refreshes existing profile without duplicating it
+        let mut updated_a = item_a;
+        updated_a.provider_name = Some("Team A Renamed".into());
+        let result2 =
+            import_official_profiles_inner(scope, vec![updated_a], Some("update".into()))
+                .expect("update batch");
+        assert_eq!(result2.imported_count, 0);
+        assert_eq!(result2.updated_count, 1);
+        assert!(result2
+            .profiles
+            .iter()
+            .any(|p| p.provider_name == "Team A Renamed"));
+
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]

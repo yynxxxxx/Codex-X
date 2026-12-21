@@ -35,3 +35,62 @@ export async function readOfficialAuthImport(file: Pick<File, "size" | "arrayBuf
   if (file.size > MAX_AUTH_IMPORT_BYTES) throw new OfficialAuthImportError("too_large");
   return parseOfficialAuthImport(new Uint8Array(await file.arrayBuffer()));
 }
+
+export type BatchOfficialImportCandidate = {
+  sourceName?: string;
+  providerName?: string;
+  authJson: string;
+  model?: string;
+};
+
+export function extractBatchOfficialAuthCandidates(
+  rawText: string,
+  sourceName?: string,
+): BatchOfficialImportCandidate[] {
+  const trimmed = rawText.replace(/^\uFEFF/, "").trim();
+  if (!trimmed) return [];
+  const parsed = JSON.parse(trimmed) as unknown;
+  const toCandidate = (entry: unknown, index: number): BatchOfficialImportCandidate => {
+    if (entry && typeof entry === "object" && !Array.isArray(entry)) {
+      const record = entry as Record<string, unknown>;
+      // Support wrapper objects like { providerName, authJson } or raw auth.json objects.
+      if (typeof record.authJson === "string") {
+        return {
+          sourceName: typeof record.sourceName === "string" ? record.sourceName : sourceName,
+          providerName: typeof record.providerName === "string" ? record.providerName : undefined,
+          authJson: record.authJson,
+          model: typeof record.model === "string" ? record.model : undefined,
+        };
+      }
+      if (record.auth && typeof record.auth === "object" && !Array.isArray(record.auth)) {
+        return {
+          sourceName: sourceName ? `${sourceName}#${index + 1}` : undefined,
+          providerName: typeof record.name === "string" ? record.name : typeof record.providerName === "string" ? record.providerName : undefined,
+          authJson: JSON.stringify(record.auth),
+          model: typeof record.model === "string" ? record.model : undefined,
+        };
+      }
+      return {
+        sourceName: sourceName ? (index === 0 ? sourceName : `${sourceName}#${index + 1}`) : undefined,
+        authJson: JSON.stringify(record),
+      };
+    }
+    return { sourceName, authJson: JSON.stringify(entry) };
+  };
+  if (Array.isArray(parsed)) {
+    return parsed.map((entry, idx) => toCandidate(entry, idx));
+  }
+  if (parsed && typeof parsed === "object") {
+    const record = parsed as Record<string, unknown>;
+    const list = Array.isArray(record.accounts)
+      ? record.accounts
+      : Array.isArray(record.profiles)
+        ? record.profiles
+        : null;
+    if (list) {
+      return list.map((entry, idx) => toCandidate(entry, idx));
+    }
+    return [toCandidate(record, 0)];
+  }
+  throw new OfficialAuthImportError("unsupported_shape");
+}

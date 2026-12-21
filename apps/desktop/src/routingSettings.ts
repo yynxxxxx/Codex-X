@@ -19,6 +19,88 @@ export type RoutingSettings = Record<RoutingField, number> & {
 };
 export type RoutingDraft = Omit<RoutingSettings, RoutingField | "listenPort"> & Record<RoutingField | "listenPort", string>;
 
+export type RoutingPresetId = "fast" | "balanced" | "long_context";
+
+export type RoutingPreset = {
+  id: RoutingPresetId;
+  zh: string;
+  en: string;
+  descZh: string;
+  descEn: string;
+  values: Record<RoutingField, string>;
+};
+
+export const routingPresets: readonly RoutingPreset[] = [
+  {
+    id: "fast",
+    zh: "快速切换",
+    en: "Fast failover",
+    descZh: "首包 20 秒超时、连续失败 2 次即切备用，适合高频交互编码。",
+    descEn: "20s first-byte timeout, trips after 2 failures. Best for interactive coding.",
+    values: {
+      maxRetries: "3",
+      circuitFailureThreshold: "2",
+      streamingFirstByteTimeout: "20",
+      streamingIdleTimeout: "45",
+      nonStreamingTimeout: "180",
+      circuitSuccessThreshold: "2",
+      circuitTimeoutSeconds: "45",
+      circuitErrorRateThreshold: "50",
+      circuitMinRequests: "8",
+    },
+  },
+  {
+    id: "balanced",
+    zh: "均衡默认",
+    en: "Balanced (default)",
+    descZh: "首包 60 秒、静默 120 秒、连续 4 次失败熔断，兼顾稳定与容错。",
+    descEn: "60s first-byte, 120s idle, 4 failures to trip. Recommended for general use.",
+    values: {
+      maxRetries: "3",
+      circuitFailureThreshold: "4",
+      streamingFirstByteTimeout: "60",
+      streamingIdleTimeout: "120",
+      nonStreamingTimeout: "600",
+      circuitSuccessThreshold: "2",
+      circuitTimeoutSeconds: "60",
+      circuitErrorRateThreshold: "60",
+      circuitMinRequests: "10",
+    },
+  },
+  {
+    id: "long_context",
+    zh: "长上下文 / 慢推理",
+    en: "Long-context / reasoning",
+    descZh: "首包 120 秒、静默 300 秒，避免深度推理或大上下文请求被误判超时。",
+    descEn: "120s first-byte & 300s idle so deep reasoning and huge prompts don't time out.",
+    values: {
+      maxRetries: "2",
+      circuitFailureThreshold: "5",
+      streamingFirstByteTimeout: "120",
+      streamingIdleTimeout: "300",
+      nonStreamingTimeout: "1200",
+      circuitSuccessThreshold: "2",
+      circuitTimeoutSeconds: "90",
+      circuitErrorRateThreshold: "70",
+      circuitMinRequests: "12",
+    },
+  },
+] as const;
+
+export function detectRoutingPreset(draft: RoutingDraft): RoutingPresetId | "custom" {
+  for (const preset of routingPresets) {
+    if (routingFields.every(({ key }) => draft[key].trim() === preset.values[key])) {
+      return preset.id;
+    }
+  }
+  return "custom";
+}
+
+export function applyRoutingPreset(draft: RoutingDraft, presetId: RoutingPresetId): RoutingDraft {
+  const preset = routingPresets.find((item) => item.id === presetId) ?? routingPresets[1];
+  return { ...draft, ...preset.values };
+}
+
 export function routingDraft(settings: RoutingSettings): RoutingDraft {
   const values = Object.fromEntries(routingFields.map(({ key }) => [key, String(key === "circuitErrorRateThreshold" ? Number((settings[key] * 100).toFixed(6)) : settings[key])])) as Record<RoutingField, string>;
   return { ...settings, ...values, listenPort: String(settings.listenPort), providerIds: [...settings.providerIds] };

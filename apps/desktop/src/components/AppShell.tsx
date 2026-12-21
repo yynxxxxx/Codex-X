@@ -2,6 +2,7 @@ import React from "react";
 import type { ReactNode } from "react";
 import {
   Blocks,
+  Bot,
   Download,
   FileCode2,
   History,
@@ -29,6 +30,7 @@ export type AppTab =
   | "sessions"
   | "skillsMcp"
   | "instruction"
+  | "agent"
   | "toml"
   | "settings"
   | "about";
@@ -45,6 +47,7 @@ const NAV_ITEMS: readonly NavItem[] = [
   { id: "sessions", icon: History, label: { zh: "会话管理", en: "Sessions" } },
   { id: "skillsMcp", icon: Blocks, label: { zh: "技能和MCP", en: "Skills & MCP" } },
   { id: "instruction", icon: Sparkles, label: { zh: "指令提示词", en: "Prompts" } },
+  { id: "agent", icon: Bot, label: { zh: "Agent 与工作区", en: "Agent & Workspaces" } },
   { id: "toml", icon: FileCode2, label: { zh: "TOML", en: "TOML" } },
   { id: "settings", icon: Settings, label: { zh: "设置", en: "Settings" } },
   { id: "about", icon: Info, label: { zh: "关于", en: "About" } },

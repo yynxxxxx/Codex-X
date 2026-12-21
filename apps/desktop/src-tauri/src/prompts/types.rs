@@ -41,7 +41,7 @@ pub(crate) struct BuiltinPromptDetail {
 pub(crate) struct BundledPromptMeta {
     pub(super) id: &'static str,
     pub(super) filename: &'static str,
-    pub(super) title: &'static str,
+    pub(crate) title: &'static str,
     pub(super) subtitle: &'static str,
     pub(super) badge: &'static str,
     pub(super) content: &'static str,

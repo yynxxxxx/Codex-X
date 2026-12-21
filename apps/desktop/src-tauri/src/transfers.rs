@@ -174,3 +174,80 @@ pub(crate) async fn import_skills_mcp_archive(
     .await
     .map_err(|_| CodexxError::Config("导入 ZIP 失败，请重试。".into()))?
 }
+
+#[tauri::command]
+pub(crate) async fn export_encrypted_sync_bundle(
+    window: tauri::WebviewWindow,
+    password: String,
+    include_secrets: bool,
+    lang: Option<String>,
+) -> Result<Option<crate::encrypted_sync::EncryptedSyncExportResult>> {
+    let name = format!(
+        "Codex-X-Sync-{}.codexx-sync",
+        chrono::Local::now().format("%Y%m%d")
+    );
+    let title = if lang.as_deref() == Some("en") {
+        "Export Encrypted Config Snapshot"
+    } else {
+        "导出加密配置快照"
+    };
+    let Some(destination) = save_path(&window, &name, "codexx-sync", title).await? else {
+        return Ok(None);
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::encrypted_sync::export_encrypted_sync_to_path(
+            &destination,
+            &password,
+            include_secrets,
+        )
+        .map(Some)
+    })
+    .await
+    .map_err(|_| CodexxError::Config("导出加密快照失败，请重试。".into()))?
+}
+
+#[tauri::command]
+pub(crate) async fn pick_encrypted_sync_file(
+    window: tauri::WebviewWindow,
+    lang: Option<String>,
+) -> Result<Option<String>> {
+    let title = if lang.as_deref() == Some("en") {
+        "Choose Encrypted Snapshot (.codexx-sync)"
+    } else {
+        "选择加密配置快照 (.codexx-sync)"
+    };
+    let Some(file) = rfd::AsyncFileDialog::new()
+        .set_parent(&window)
+        .set_title(title)
+        .add_filter("Codex-X Sync", &["codexx-sync"])
+        .pick_file()
+        .await
+    else {
+        return Ok(None);
+    };
+    Ok(Some(file.path().to_string_lossy().into_owned()))
+}
+
+#[tauri::command]
+pub(crate) async fn preview_encrypted_sync_bundle(
+    path: String,
+    password: String,
+) -> Result<crate::encrypted_sync::EncryptedSyncPreview> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::encrypted_sync::preview_encrypted_sync_from_path(Path::new(&path), &password)
+    })
+    .await
+    .map_err(|_| CodexxError::Config("解密预览快照失败，请重试。".into()))?
+}
+
+#[tauri::command]
+pub(crate) async fn import_encrypted_sync_bundle(
+    path: String,
+    password: String,
+) -> Result<crate::encrypted_sync::EncryptedSyncImportResult> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::encrypted_sync::import_encrypted_sync_from_path(Path::new(&path), &password)
+    })
+    .await
+    .map_err(|_| CodexxError::Config("导入加密快照失败，请重试。".into()))?
+}

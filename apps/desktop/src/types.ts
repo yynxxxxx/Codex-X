@@ -124,6 +124,7 @@ export type CodexState = {
   instructionEnabled: boolean;
   instructionInjectionMode?: PromptInjectionMode;
   instructionTemplateKey?: string;
+  instructionTemplateKeys?: string[];
   agentsPath: string;
   activeSavedProviderId?: string;
   activeOfficialProfileId?: string | null;

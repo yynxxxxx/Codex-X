@@ -173,9 +173,45 @@
 
 .cx-sidebar-nav {
   min-height: 0;
+  overflow-y: auto;
   display: grid;
   align-content: start;
-  gap: 4px;
+  gap: 3px;
+}
+
+.cx-sidebar-routing-pill {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid #b9dfc8;
+  background: #ecf9f1;
+  color: #166534;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 650;
+  cursor: pointer;
+  text-align: left;
+}
+.cx-sidebar-routing-pill:hover { filter: brightness(0.97); }
+.cx-sidebar-routing-pill i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+  flex: 0 0 7px;
+}
+.cx-sidebar-routing-pill span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+:root[data-theme="dark"] .cx-sidebar-routing-pill {
+  border-color: #3d6d53;
+  background: #1f362a;
+  color: #8ee3b4;
 }
 
 .cx-nav-item {

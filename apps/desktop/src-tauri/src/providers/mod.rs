@@ -24,8 +24,8 @@ pub(crate) use ccswitch::{
 #[cfg(test)]
 pub(crate) use connection::provider_status_result;
 pub(crate) use connection::{
-    fetch_provider_models_inner, fetch_provider_models_with_protocol_inner,
-    test_provider_connection_inner, test_provider_connection_with_protocol_inner,
+    fetch_provider_models_inner, fetch_provider_models_with_options_inner,
+    test_provider_connection_inner, test_provider_connection_with_options_inner,
     ProviderConnectionResult, ProviderModelsResult,
 };
 pub(crate) use live::{
@@ -54,8 +54,8 @@ pub(crate) use selection::{
 };
 #[cfg(test)]
 pub(crate) use store::{
-    canonical_provider_base_url, provider_by_id_on_connection, provider_identity,
-    save_manual_provider_on_connection, upsert_provider_on_connection, ProviderUpsertMode,
+    canonical_provider_base_url, provider_identity, save_manual_provider_on_connection,
+    upsert_provider_on_connection, ProviderUpsertMode,
 };
 pub(crate) use store::{
     consolidate_legacy_provider_duplicates_on_connection, custom_provider_id,
@@ -63,7 +63,8 @@ pub(crate) use store::{
     get_provider_order_inner, is_placeholder_provider, list_saved_providers_inner,
     list_saved_providers_on_connection, matching_saved_provider_ids_for_live,
     matching_saved_provider_ids_for_live_on_connection, normalize_saved_provider,
-    normalize_saved_provider_for_save, provider_template_from_document, provider_with_editor_auth,
+    normalize_saved_provider_for_save, provider_by_id_on_connection,
+    provider_template_from_document, provider_with_editor_auth,
     read_provider_headers_inner, reserved_codex_provider_id, rollback_provider_store_inner,
     save_detected_provider_with_rollback_inner, save_provider_inner, save_provider_order_inner,
     save_provider_with_rollback_inner, strip_provider_bearer_tokens, update_provider_headers_inner,

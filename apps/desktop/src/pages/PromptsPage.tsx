@@ -6,9 +6,11 @@ import {
   CircleHelp,
   CirclePlus,
   FileText,
+  Layers,
   Loader2,
   PencilLine,
   Plus,
+  Power,
   RefreshCw,
   Save,
   Settings2,
@@ -20,6 +22,7 @@ import {
 import { PageTransition } from "../components/PageTransition";
 import { PromptCategoryManager } from "../components/PromptCategoryManager";
 import type { PromptCategoryItem } from "../components/PromptCategoryManager";
+import { PromptComposerModal } from "../components/PromptComposerModal";
 import { Button, IconButton, StatusBadge, Toggle, cx } from "../components/ui";
 import { usePromptCategories } from "../promptCategories";
 import type {
@@ -69,6 +72,7 @@ export type PromptsPageProps = {
   instructionTemplates: InstructionTemplate[];
   builtinPromptStatuses: BuiltinPromptStatus[];
   activeBuiltinTemplateId?: string | null;
+  activeTemplateKeys?: string[];
   orphanedBuiltinPrompt?: OrphanedBuiltinPrompt | null;
   savedPrompts: SavedPrompt[];
   managedSavedPromptId?: string | null;
@@ -78,6 +82,7 @@ export type PromptsPageProps = {
   onSyncBuiltinPrompts: MaybeAsyncAction;
   onImportPrompt: (file?: File | null) => void | Promise<void>;
   onAddPrompt: () => void;
+  onApplyComposedPrompts?: (keys: string[]) => void | Promise<void>;
   onInstructionModeChange: (mode: InstructionMode) => void;
   onPromptInjectionModeChange: (mode: PromptInjectionMode) => void;
   onTogglePromptModeHelp: () => void;
@@ -408,6 +413,7 @@ export function PromptsPage({
   instructionTemplates,
   builtinPromptStatuses,
   activeBuiltinTemplateId,
+  activeTemplateKeys = [],
   orphanedBuiltinPrompt,
   savedPrompts,
   managedSavedPromptId,
@@ -417,6 +423,7 @@ export function PromptsPage({
   onSyncBuiltinPrompts,
   onImportPrompt,
   onAddPrompt,
+  onApplyComposedPrompts,
   onInstructionModeChange,
   onPromptInjectionModeChange,
   onTogglePromptModeHelp,
@@ -437,11 +444,57 @@ export function PromptsPage({
   const modePending = Boolean(instructionEnabled && activeInjectionMode && activeInjectionMode !== promptInjectionMode);
   const importBusy = actionBusy === "importPrompt";
   const [categoryManagerOpen, setCategoryManagerOpen] = useState(false);
+  const [composerOpen, setComposerOpen] = useState(false);
   const promptCategories = usePromptCategories(lang);
   const builtinStatusById = useMemo(
     () => new Map(builtinPromptStatuses.map((status) => [status.id, status])),
     [builtinPromptStatuses],
   );
+  const composedModeActive = instructionEnabled && activeTemplateKeys.length > 1;
+  const composedOrderByKey = useMemo(
+    () => new Map(activeTemplateKeys.map((key, index) => [key, index + 1])),
+    [activeTemplateKeys],
+  );
+  const activeComposedTitles = useMemo(() => {
+    if (!composedModeActive) return [];
+    const titleByKey = new Map<string, string>();
+    for (const t of instructionTemplates) titleByKey.set(`builtin:${t.id}`, t.title);
+    for (const p of savedPrompts) titleByKey.set(`saved:${p.id}`, p.title);
+    return activeTemplateKeys.map((key) => titleByKey.get(key) ?? key.replace(/^(builtin|saved):/, ""));
+  }, [activeTemplateKeys, composedModeActive, instructionTemplates, savedPrompts]);
+  const hasManagedActiveInstruction = Boolean(
+    instructionEnabled && (
+      activeBuiltinTemplateId
+      || managedSavedPromptId
+      || composedModeActive
+      || orphanedBuiltinPrompt
+    ),
+  );
+  const togglePromptWithComposition = (
+    promptKey: string,
+    isCurrentlyEnabled: boolean,
+    composedOrder: number | null,
+    enableSingle: () => void,
+  ) => {
+    if (composedOrder !== null) {
+      const remaining = activeTemplateKeys.filter((k) => k !== promptKey);
+      if (remaining.length > 0 && onApplyComposedPrompts) {
+        void onApplyComposedPrompts(remaining);
+      } else {
+        onDisableInstruction();
+      }
+      return;
+    }
+    if (isCurrentlyEnabled) {
+      onDisableInstruction();
+      return;
+    }
+    if (composedModeActive && onApplyComposedPrompts) {
+      void onApplyComposedPrompts([...activeTemplateKeys, promptKey]);
+      return;
+    }
+    enableSingle();
+  };
   const categoryItems = useMemo<PromptCategoryItem[]>(() => [
     ...instructionTemplates.map((template) => ({
       key: promptCategoryKey("builtin", template.id),
@@ -507,6 +560,26 @@ export function PromptsPage({
         onDeleteCategory={promptCategories.deleteCategory}
         onMovePrompt={promptCategories.movePrompt}
       />
+      {onApplyComposedPrompts && (
+        <PromptComposerModal
+          open={composerOpen}
+          lang={lang}
+          injectionMode={promptInjectionMode}
+          activeKeys={activeTemplateKeys}
+          instructionTemplates={instructionTemplates}
+          savedPrompts={savedPrompts}
+          busy={loading}
+          onClose={() => setComposerOpen(false)}
+          onApply={async (keys) => {
+            await onApplyComposedPrompts(keys);
+            setComposerOpen(false);
+          }}
+          onDisableAll={async () => {
+            await onDisableInstruction();
+            setComposerOpen(false);
+          }}
+        />
+      )}
       <header className="cx-prompts-header">
         <div className="cx-prompts-heading">
           <p><Sparkles size={14} aria-hidden="true" />{copy.eyebrow}</p>
@@ -539,6 +612,22 @@ export function PromptsPage({
           >
             {importBusy ? copy.importing : copy.importMd}
           </Button>
+          {onApplyComposedPrompts && (
+            <Button
+              variant="secondary"
+              icon={<Layers />}
+              onClick={() => setComposerOpen(true)}
+              disabled={loading}
+            >
+              {lang === "zh"
+                ? activeTemplateKeys.length > 1
+                  ? `组合模式 (${activeTemplateKeys.length})`
+                  : "组合多条"
+                : activeTemplateKeys.length > 1
+                  ? `Composed (${activeTemplateKeys.length})`
+                  : "Compose"}
+            </Button>
+          )}
           <Button className="cx-prompts-add-button" icon={<Plus />} onClick={onAddPrompt} disabled={loading}>
             {copy.add}
           </Button>
@@ -547,12 +636,32 @@ export function PromptsPage({
 
       <section className="cx-prompts-mode-panel">
         <div className="cx-prompts-active-summary">
-          <p>{copy.currentStatus}</p>
+          <div className="cx-prompts-active-head">
+            <p>{copy.currentStatus}</p>
+            {hasManagedActiveInstruction && (
+              <button
+                type="button"
+                className="cx-prompts-disable-active-btn"
+                disabled={loading}
+                onClick={onDisableInstruction}
+              >
+                <Power size={12} aria-hidden="true" />
+                {composedModeActive
+                  ? (lang === "zh" ? "停用组合" : "Disable composition")
+                  : copy.disable}
+              </button>
+            )}
+          </div>
           <div className="cx-prompts-active-title" aria-live="polite">
             <span className={cx("cx-prompts-state-dot", instructionEnabled && "cx-prompts-state-dot--active")} aria-hidden="true" />
             <strong>{instructionEnabled ? activeInstructionTitle : copy.noActive}</strong>
             {instructionEnabled && <StatusBadge tone="success" dot={false}>{activeModeLabel}</StatusBadge>}
           </div>
+          {composedModeActive && activeComposedTitles.length > 0 && (
+            <span className="cx-prompts-active-composed-list">
+              {activeComposedTitles.join(" + ")}
+            </span>
+          )}
           <span>
             {instructionEnabled
               ? activeInjectionMode === "append" ? copy.appendDetail : copy.replaceDetail
@@ -636,7 +745,9 @@ export function PromptsPage({
           )}
           {instructionTemplates.filter((template) =>
             promptIsVisible(promptCategoryKey("builtin", template.id))).map((template) => {
-            const enabled = template.id === activeBuiltinTemplateId;
+            const promptKey = `builtin:${template.id}`;
+            const composedOrder = composedModeActive ? composedOrderByKey.get(promptKey) ?? null : null;
+            const enabled = template.id === activeBuiltinTemplateId || composedOrder !== null;
             const customized = Boolean(builtinStatusById.get(template.id)?.customized);
             return (
               <PromptRow
@@ -646,7 +757,12 @@ export function PromptsPage({
                 enabled={enabled}
                 loading={loading}
                 toggleLabel={enabled ? copy.disable : copy.enable}
-                onToggle={() => enabled ? onDisableInstruction() : onEnableBuiltinPrompt(template.id)}
+                onToggle={() => togglePromptWithComposition(
+                  promptKey,
+                  enabled,
+                  composedOrder,
+                  () => onEnableBuiltinPrompt(template.id),
+                )}
                 actions={(
                   <div className="cx-prompts-icon-actions">
                     <IconButton
@@ -661,7 +777,13 @@ export function PromptsPage({
               >
                 {(enabled || customized) && (
                   <div className="cx-prompts-row-meta">
-                    {enabled && <StatusBadge tone="accent" dot={false}>{copy.current} · {activeModeLabel}</StatusBadge>}
+                    {composedOrder !== null ? (
+                      <StatusBadge tone="accent" dot={false}>
+                        {lang === "zh" ? `组合 #${composedOrder} · ${activeModeLabel}` : `Composed #${composedOrder} · ${activeModeLabel}`}
+                      </StatusBadge>
+                    ) : enabled ? (
+                      <StatusBadge tone="accent" dot={false}>{copy.current} · {activeModeLabel}</StatusBadge>
+                    ) : null}
                     {customized && <StatusBadge tone="info" dot={false}>{copy.locallyModified}</StatusBadge>}
                   </div>
                 )}
@@ -688,7 +810,9 @@ export function PromptsPage({
 
           {savedPrompts.filter((prompt) =>
             promptIsVisible(savedPromptCategoryKey(prompt))).map((prompt) => {
-            const managed = prompt.id === managedSavedPromptId;
+            const promptKey = `saved:${prompt.id}`;
+            const composedOrder = composedModeActive ? composedOrderByKey.get(promptKey) ?? null : null;
+            const managed = prompt.id === managedSavedPromptId || composedOrder !== null;
             const preserved = !managed && Boolean(preservedSavedPromptFilename) && prompt.filename === preservedSavedPromptFilename;
             const enabled = managed || preserved;
             return (
@@ -699,11 +823,14 @@ export function PromptsPage({
                 enabled={enabled}
                 loading={loading}
                 toggleLabel={managed ? copy.disable : preserved ? copy.disableExternal : copy.enable}
-                onToggle={() => managed
-                  ? onDisableInstruction()
-                  : preserved
-                    ? onDisableExternalPrompt()
-                    : onEnableSavedPrompt(prompt.id)}
+                onToggle={() => preserved
+                  ? onDisableExternalPrompt()
+                  : togglePromptWithComposition(
+                    promptKey,
+                    managed,
+                    composedOrder,
+                    () => onEnableSavedPrompt(prompt.id),
+                  )}
                 actions={(
                   <div className="cx-prompts-icon-actions">
                     <IconButton
@@ -724,7 +851,14 @@ export function PromptsPage({
                   </div>
                 )}
               >
-                {managed && (
+                {composedOrder !== null && (
+                  <div className="cx-prompts-row-meta">
+                    <StatusBadge tone="accent" dot={false}>
+                      {lang === "zh" ? `组合 #${composedOrder} · ${activeModeLabel}` : `Composed #${composedOrder} · ${activeModeLabel}`}
+                    </StatusBadge>
+                  </div>
+                )}
+                {composedOrder === null && managed && (
                   <div className="cx-prompts-row-meta">
                     <StatusBadge tone="accent" dot={false}>{copy.current} · {activeModeLabel}</StatusBadge>
                   </div>

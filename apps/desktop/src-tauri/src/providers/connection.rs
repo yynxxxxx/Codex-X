@@ -3,7 +3,7 @@ use crate::failover::protocol::UpstreamApi;
 #[cfg(test)]
 use crate::remote::ensure_crypto_provider;
 use crate::remote::{
-    read_bounded_utf8, remote_client_no_redirect, remote_request_error, RemoteSource,
+    read_bounded_utf8, remote_client_no_redirect_with_proxy, remote_request_error, RemoteSource,
 };
 use reqwest::blocking::Client;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
@@ -490,15 +490,36 @@ fn request_provider_models_with_headers(
     }))
 }
 
+fn request_provider_models_with_options(
+    base_url: &str,
+    api_key: Option<&str>,
+    upstream_api: Option<&str>,
+    config_text: Option<&str>,
+    proxy_mode: Option<&str>,
+    proxy_url: Option<&str>,
+    provider_id: Option<&str>,
+) -> Result<ProviderModelsAttempt> {
+    let protocol = UpstreamApi::from_provider(upstream_api, "responses")?;
+    let policy = crate::network_proxy::resolve_probe_proxy(proxy_mode, proxy_url, provider_id)?;
+    let client = remote_client_no_redirect_with_proxy(&policy, Some(base_url))?;
+    request_provider_models_with_protocol_client(&client, base_url, api_key, protocol, config_text)
+}
+
 fn request_provider_models_with_protocol(
     base_url: &str,
     api_key: Option<&str>,
     upstream_api: Option<&str>,
     config_text: Option<&str>,
 ) -> Result<ProviderModelsAttempt> {
-    let protocol = UpstreamApi::from_provider(upstream_api, "responses")?;
-    let client = remote_client_no_redirect()?;
-    request_provider_models_with_protocol_client(&client, base_url, api_key, protocol, config_text)
+    request_provider_models_with_options(
+        base_url,
+        api_key,
+        upstream_api,
+        config_text,
+        None,
+        None,
+        None,
+    )
 }
 
 pub(crate) fn provider_status_result(status: u16, duration_ms: u128) -> ProviderConnectionResult {
@@ -545,11 +566,68 @@ pub(crate) fn test_provider_connection_with_protocol_inner(
     }
 }
 
+pub(crate) fn test_provider_connection_with_options_inner(
+    base_url: String,
+    api_key: Option<String>,
+    upstream_api: Option<String>,
+    config_text: Option<String>,
+    proxy_mode: Option<String>,
+    proxy_url: Option<String>,
+    provider_id: Option<String>,
+) -> Result<ProviderConnectionResult> {
+    match request_provider_models_with_options(
+        &base_url,
+        api_key.as_deref(),
+        upstream_api.as_deref(),
+        config_text.as_deref(),
+        proxy_mode.as_deref(),
+        proxy_url.as_deref(),
+        provider_id.as_deref(),
+    )? {
+        ProviderModelsAttempt::Success(result) => {
+            Ok(provider_status_result(result.status, result.duration_ms))
+        }
+        ProviderModelsAttempt::HttpError {
+            status,
+            duration_ms,
+        } => Ok(provider_status_result(status, duration_ms)),
+    }
+}
+
 pub(crate) fn fetch_provider_models_inner(
     base_url: String,
     api_key: Option<String>,
 ) -> Result<ProviderModelsResult> {
     fetch_provider_models_with_protocol_inner(base_url, api_key, None, None)
+}
+
+pub(crate) fn fetch_provider_models_with_options_inner(
+    base_url: String,
+    api_key: Option<String>,
+    upstream_api: Option<String>,
+    config_text: Option<String>,
+    proxy_mode: Option<String>,
+    proxy_url: Option<String>,
+    provider_id: Option<String>,
+) -> Result<ProviderModelsResult> {
+    match request_provider_models_with_options(
+        &base_url,
+        api_key.as_deref(),
+        upstream_api.as_deref(),
+        config_text.as_deref(),
+        proxy_mode.as_deref(),
+        proxy_url.as_deref(),
+        provider_id.as_deref(),
+    )? {
+        ProviderModelsAttempt::Success(result) => Ok(result),
+        ProviderModelsAttempt::HttpError { status, .. } => {
+            Err(CodexxError::Config(if matches!(status, 401 | 403) {
+                format!("获取模型列表失败（HTTP {status}，请检查 API Key）")
+            } else {
+                format!("获取模型列表失败（HTTP {status}）")
+            }))
+        }
+    }
 }
 
 pub(crate) fn fetch_provider_models_with_protocol_inner(

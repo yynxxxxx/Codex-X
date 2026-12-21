@@ -1014,3 +1014,63 @@
   font-size: 12px;
   line-height: 1.6;
 }
+
+.cx-providers-inline-jump {
+  margin-left: 8px;
+  border: 0;
+  background: transparent;
+  color: #2563eb;
+  font: inherit;
+  font-weight: 650;
+  cursor: pointer;
+  padding: 0;
+}
+.cx-providers-inline-jump:hover { text-decoration: underline; }
+
+.cx-providers-latency-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.cx-providers-latency-badge.is-ok {
+  background: rgba(22, 163, 74, 0.12);
+  color: #15803d;
+}
+.cx-providers-latency-badge.is-fail {
+  background: rgba(220, 38, 38, 0.12);
+  color: #b91c1c;
+}
+:root[data-theme="dark"] .cx-providers-latency-badge.is-ok {
+  background: rgba(22, 163, 74, 0.22);
+  color: #86efac;
+}
+:root[data-theme="dark"] .cx-providers-latency-badge.is-fail {
+  background: rgba(220, 38, 38, 0.22);
+  color: #fca5a5;
+}
+:root[data-theme="dark"] .cx-providers-inline-jump {
+  color: #93c5fd;
+}
+
+.cx-providers-proxy-override {
+  display: grid;
+  grid-template-columns: minmax(220px, 1fr) minmax(0, 1.3fr);
+  gap: 10px;
+  align-items: center;
+}
+@media (max-width: 720px) {
+  .cx-providers-proxy-override {
+    grid-template-columns: 1fr;
+  }
+}
+
+.cx-providers-official-create-hint {
+  margin: -4px 0 12px;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--ui-text-muted);
+}

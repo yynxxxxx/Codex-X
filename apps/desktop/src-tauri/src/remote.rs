@@ -30,19 +30,25 @@ pub(crate) fn ensure_crypto_provider() {
 
 pub(crate) fn remote_client() -> Result<reqwest::blocking::Client> {
     ensure_crypto_provider();
-    reqwest::blocking::Client::builder()
+    let policy = crate::network_proxy::effective_global_proxy();
+    let builder = reqwest::blocking::Client::builder()
         .timeout(REMOTE_TIMEOUT)
-        .user_agent(REMOTE_USER_AGENT)
+        .user_agent(REMOTE_USER_AGENT);
+    crate::network_proxy::apply_blocking_proxy(builder, &policy, None)?
         .build()
         .map_err(|_| CodexxError::Config("网络客户端初始化失败".to_string()))
 }
 
-pub(crate) fn remote_client_no_redirect() -> Result<reqwest::blocking::Client> {
+pub(crate) fn remote_client_no_redirect_with_proxy(
+    policy: &crate::network_proxy::EffectiveProxy,
+    target_url: Option<&str>,
+) -> Result<reqwest::blocking::Client> {
     ensure_crypto_provider();
-    reqwest::blocking::Client::builder()
+    let builder = reqwest::blocking::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(REMOTE_TIMEOUT)
-        .user_agent(REMOTE_USER_AGENT)
+        .user_agent(REMOTE_USER_AGENT);
+    crate::network_proxy::apply_blocking_proxy(builder, policy, target_url)?
         .build()
         .map_err(|_| CodexxError::Config("网络客户端初始化失败".to_string()))
 }

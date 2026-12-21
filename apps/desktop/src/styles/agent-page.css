@@ -1,0 +1,152 @@
+.cx-agent-page {
+  --ag-text: var(--ui-text);
+  --ag-muted: var(--ui-text-muted);
+  --ag-border: var(--cx-page-border, var(--ui-border));
+  --ag-surface: var(--cx-page-surface, var(--ui-surface));
+  --ag-inset: var(--cx-page-surface-muted, var(--ui-surface-muted));
+  --ag-blue: var(--ui-control-accent);
+  --ag-blue-bg: var(--ui-accent-soft);
+  --ag-green: var(--ui-success);
+  --ag-green-bg: color-mix(in srgb, var(--ui-success) 13%, transparent);
+  --ag-red: var(--ui-danger);
+  --ag-red-bg: var(--ui-danger-soft);
+  display: grid;
+  gap: 16px;
+  max-width: 1120px;
+  color: var(--ag-text);
+}
+
+.cx-agent-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 18px; }
+.cx-agent-eyebrow { display: inline-flex; align-items: center; gap: 6px; margin: 0 0 6px; font-size: 11px; font-weight: 750; color: var(--ag-blue); letter-spacing: 0.04em; }
+.cx-agent-header h2 { margin: 0 0 6px; font-size: 22px; font-weight: 760; color: var(--ag-text); }
+.cx-agent-header span { font-size: 13px; color: var(--ag-muted); line-height: 1.6; }
+
+.cx-agent-tabs-bar { margin-bottom: 0; width: fit-content; }
+.cx-agent-tabs-bar .cx-settings-tab { min-width: 156px; transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease, box-shadow 140ms ease; }
+
+.cx-agent-banner { display: flex; align-items: center; gap: 8px; padding: 11px 14px; border-radius: 10px; font-size: 13px; }
+.cx-agent-banner--ok { background: var(--ag-green-bg); color: var(--ag-green); border: 1px solid color-mix(in srgb, var(--ag-green) 36%, transparent); }
+.cx-agent-banner--error { background: var(--ag-red-bg); color: var(--ag-red); border: 1px solid color-mix(in srgb, var(--ag-red) 36%, transparent); }
+
+.cx-agent-stack { display: grid; gap: 16px; }
+.cx-agent-card { border-radius: 13px; border: 1px solid var(--ag-border); background: var(--ag-surface); overflow: hidden; }
+.cx-agent-card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding: 16px 20px; border-bottom: 1px solid var(--ag-border); background: var(--ag-inset); }
+.cx-agent-card-head h3 { margin: 0; display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 720; color: var(--ag-text); }
+.cx-agent-card-head h3 svg { color: var(--ag-blue); }
+.cx-agent-card-head p { margin: 5px 0 0; font-size: 12.5px; color: var(--ag-muted); line-height: 1.55; }
+
+.cx-agent-preset-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; padding: 16px 20px 6px; }
+.cx-agent-preset { display: grid; gap: 5px; align-content: start; padding: 13px 14px; text-align: left; border-radius: 10px; border: 1px solid var(--ag-border); background: var(--ag-inset); color: var(--ag-text); cursor: pointer; transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease; }
+.cx-agent-preset:hover { border-color: color-mix(in srgb, var(--ag-blue) 52%, var(--ag-border)); }
+.cx-agent-preset strong { font-size: 13.5px; font-weight: 700; }
+.cx-agent-preset small { font-size: 12px; color: var(--ag-muted); line-height: 1.5; }
+.cx-agent-preset.is-selected { border-color: var(--ag-blue); background: var(--ag-blue-bg); box-shadow: 0 0 0 1px var(--ag-blue); }
+
+/* Shared form field styling (works both inside .cx-agent-page AND portaled ModalShell!) */
+.cx-agent-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 16px; padding: 16px 20px 18px; }
+.cx-agent-field { display: grid; gap: 6px; align-content: start; min-width: 0; }
+.cx-agent-field-label { font-size: 12.5px; font-weight: 630; color: var(--ui-text); line-height: 1.4; }
+.cx-agent-field > input,
+.cx-workspace-agents-editor textarea,
+.cx-agent-modal-textarea textarea {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  border-radius: var(--ui-control-radius);
+  border: 1px solid var(--ui-control-border);
+  background: var(--ui-control-bg);
+  color: var(--ui-control-text);
+  font: inherit;
+  font-size: 13px;
+  outline: none;
+  transition: border-color 140ms ease, box-shadow 140ms ease, background-color 140ms ease;
+}
+.cx-agent-field > input {
+  height: var(--ui-control-height);
+  padding: 0 11px;
+}
+.cx-workspace-agents-editor textarea,
+.cx-agent-modal-textarea textarea {
+  padding: 10px 12px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12.5px;
+  line-height: 1.58;
+  resize: vertical;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--ui-control-muted) 38%, transparent) transparent;
+}
+.cx-agent-field > input::placeholder,
+.cx-workspace-agents-editor textarea::placeholder,
+.cx-agent-modal-textarea textarea::placeholder {
+  color: var(--ui-control-muted);
+  opacity: 1;
+}
+.cx-agent-field > input:hover:not(:disabled),
+.cx-workspace-agents-editor textarea:hover:not(:disabled),
+.cx-agent-modal-textarea textarea:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--ui-control-accent) 50%, var(--ui-control-border));
+}
+.cx-agent-field > input:focus,
+.cx-workspace-agents-editor textarea:focus,
+.cx-agent-modal-textarea textarea:focus {
+  border-color: var(--ui-control-accent);
+  box-shadow: 0 0 0 3px var(--ui-control-focus-ring);
+}
+.cx-agent-field > input:disabled {
+  opacity: 0.58;
+  cursor: not-allowed;
+}
+
+.cx-agent-templates { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 14px 20px 4px; font-size: 12.5px; color: var(--ag-muted); }
+.cx-agent-template-chip { display: inline-flex; align-items: center; gap: 6px; padding: 6px 11px; border-radius: 8px; border: 1px dashed color-mix(in srgb, var(--ag-blue) 68%, transparent); background: var(--ag-blue-bg); color: var(--ag-text); font: inherit; font-size: 12.5px; cursor: pointer; transition: border-color 140ms ease, filter 140ms ease; }
+.cx-agent-template-chip:hover { border-style: solid; border-color: var(--ag-blue); }
+.cx-agent-template-chip small { color: var(--ag-muted); font-family: ui-monospace, monospace; font-size: 11px; }
+
+.cx-agent-empty { padding: 20px; text-align: center; font-size: 13px; color: var(--ag-muted); line-height: 1.6; }
+.cx-agent-list { display: grid; gap: 10px; padding: 14px 20px 18px; }
+.cx-agent-item { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 12px 14px; border-radius: 10px; border: 1px solid var(--ag-border); background: var(--ag-inset); }
+.cx-agent-item-copy { min-width: 0; flex: 1; display: grid; gap: 5px; }
+.cx-agent-item-title { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.cx-agent-item-title code { padding: 2px 6px; border-radius: 5px; font-size: 11px; background: var(--ag-surface); border: 1px solid var(--ag-border); color: var(--ag-muted); }
+.cx-agent-tag { padding: 2px 7px; border-radius: 5px; font-size: 11px; font-weight: 650; background: var(--ag-blue-bg); color: var(--ag-blue); }
+.cx-agent-item-copy p { margin: 0; font-size: 12.5px; color: var(--ag-muted); line-height: 1.5; }
+.cx-agent-item-actions { display: flex; gap: 4px; }
+
+.cx-agent-split { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; padding: 16px 20px 18px; }
+.cx-agent-split h4 { margin: 0 0 10px; display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 700; color: var(--ag-text); }
+.cx-agent-muted { margin: 0; font-size: 12.5px; color: var(--ag-muted); line-height: 1.6; }
+.cx-agent-simple-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.cx-agent-simple-list li { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 9px 12px; border-radius: 8px; border: 1px solid var(--ag-border); background: var(--ag-inset); font-size: 12.5px; }
+.cx-agent-simple-list code { font-size: 11.5px; color: var(--ag-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 240px; }
+
+.cx-agent-scope-note { display: flex; align-items: center; gap: 14px; padding: 16px 18px; border-radius: 13px; border: 1px solid color-mix(in srgb, var(--ag-blue) 28%, var(--ag-border)); background: var(--ag-blue-bg); }
+.cx-agent-scope-note > svg { color: var(--ag-blue); flex: 0 0 auto; }
+.cx-agent-scope-note > div { flex: 1; min-width: 0; display: grid; gap: 4px; }
+.cx-agent-scope-note p { margin: 0; font-size: 12.5px; color: var(--ag-muted); line-height: 1.6; }
+
+.cx-workspace-layout { display: grid; grid-template-columns: 270px minmax(0, 1fr); gap: 16px; align-items: start; }
+.cx-workspace-list { display: grid; gap: 8px; }
+.cx-workspace-item { display: flex; align-items: center; gap: 8px; padding: 11px 12px; border-radius: 11px; border: 1px solid var(--ag-border); background: var(--ag-surface); cursor: pointer; transition: border-color 140ms ease, background-color 140ms ease; }
+.cx-workspace-item:hover { border-color: color-mix(in srgb, var(--ag-blue) 45%, var(--ag-border)); }
+.cx-workspace-item.is-selected { border-color: var(--ag-blue); background: var(--ag-blue-bg); }
+.cx-workspace-item-copy { min-width: 0; flex: 1; display: grid; gap: 3px; }
+.cx-workspace-item-copy strong { font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ag-text); }
+.cx-workspace-item-copy small { font-size: 11px; color: var(--ag-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cx-workspace-badges { display: flex; gap: 5px; flex-wrap: wrap; margin-top: 2px; }
+.cx-workspace-badges span { font-size: 10.5px; font-weight: 650; padding: 1px 6px; border-radius: 4px; background: var(--ag-inset); border: 1px solid var(--ag-border); color: var(--ag-muted); }
+.cx-workspace-badges span.is-missing { color: var(--ag-red); border-color: var(--ag-red); }
+
+.cx-workspace-agents-editor { display: grid; gap: 8px; padding: 0 20px 20px; }
+.cx-workspace-agents-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.cx-workspace-agents-head label { font-size: 12.5px; font-weight: 630; color: var(--ui-text); }
+.cx-workspace-starter-btn { border: 0; background: transparent; color: var(--ag-blue); font: inherit; font-size: 12px; font-weight: 650; cursor: pointer; }
+.cx-workspace-starter-btn:hover { text-decoration: underline; }
+
+.cx-agent-modal-form { display: grid; gap: 16px; }
+.cx-agent-modal-form .cx-agent-form-grid { padding: 0; }
+.cx-agent-modal-textarea { display: grid; gap: 6px; }
+
+@media (max-width: 860px) {
+  .cx-agent-preset-grid, .cx-agent-form-grid, .cx-agent-split, .cx-workspace-layout { grid-template-columns: 1fr; }
+  .cx-agent-scope-note { flex-direction: column; align-items: flex-start; }
+}

@@ -132,9 +132,11 @@ pub(crate) fn read_skill_metadata(skill_dir: &Path, fallback: &str) -> (String, 
     let mut body_desc: Option<String> = None;
     let mut in_frontmatter = false;
     let mut frontmatter_seen = false;
+    let mut collecting_desc = false;
+    let mut desc_lines: Vec<String> = Vec::new();
 
-    for (index, line) in text.lines().enumerate() {
-        let trimmed = line.trim();
+    for (index, raw_line) in text.lines().enumerate() {
+        let trimmed = raw_line.trim();
         if index == 0 && trimmed == "---" {
             in_frontmatter = true;
             frontmatter_seen = true;
@@ -143,15 +145,36 @@ pub(crate) fn read_skill_metadata(skill_dir: &Path, fallback: &str) -> (String, 
         if in_frontmatter {
             if trimmed == "---" {
                 in_frontmatter = false;
+                collecting_desc = false;
                 continue;
+            }
+            if collecting_desc {
+                let indented = raw_line.starts_with(' ') || raw_line.starts_with('\t');
+                if indented || trimmed.is_empty() {
+                    if !trimmed.is_empty() {
+                        desc_lines.push(trimmed.to_string());
+                    }
+                    continue;
+                }
+                collecting_desc = false;
             }
             if let Some((key, value)) = trimmed.split_once(':') {
                 let key = key.trim().to_ascii_lowercase();
+                let raw_val = value.trim();
                 let value = clean_skill_metadata_value(value);
                 if key == "name" && frontmatter_name.is_none() && !value.is_empty() {
                     frontmatter_name = Some(value);
-                } else if key == "description" && frontmatter_desc.is_none() && !value.is_empty() {
-                    frontmatter_desc = Some(value);
+                } else if key == "description"
+                    && frontmatter_desc.is_none()
+                    && desc_lines.is_empty()
+                {
+                    if raw_val.is_empty()
+                        || matches!(raw_val, ">" | ">-" | ">+" | "|" | "|-" | "|+")
+                    {
+                        collecting_desc = true;
+                    } else if !value.is_empty() {
+                        frontmatter_desc = Some(value);
+                    }
                 }
             }
             continue;
@@ -171,6 +194,10 @@ pub(crate) fn read_skill_metadata(skill_dir: &Path, fallback: &str) -> (String, 
             body_desc = Some(clean_skill_metadata_value(trimmed));
             break;
         }
+    }
+
+    if frontmatter_desc.is_none() && !desc_lines.is_empty() {
+        frontmatter_desc = Some(desc_lines.join(" "));
     }
 
     let title = frontmatter_name
@@ -454,9 +481,12 @@ fn download_repo_skill_hashes(
         .join("/");
     let url = format!("https://github.com/{owner}/{repo}/archive/refs/heads/{encoded_branch}.zip");
     crate::remote::ensure_crypto_provider();
-    let client = reqwest::blocking::Client::builder()
+    let policy = crate::network_proxy::effective_global_proxy();
+    let builder = reqwest::blocking::Client::builder()
         .timeout(std::time::Duration::from_secs(18))
-        .user_agent("Codex-X")
+        .user_agent("Codex-X");
+    let client = crate::network_proxy::apply_blocking_proxy(builder, &policy, Some(&url))
+        .map_err(|_| "网络客户端初始化失败".to_string())?
         .build()
         .map_err(|_| "网络客户端初始化失败".to_string())?;
     let mut response = client
@@ -580,20 +610,48 @@ pub(crate) fn check_skill_updates_inner(config_dir: Option<String>) -> Result<Sk
             (Some(_), Some(_)) => "已是最新".to_string(),
             _ => "已记录".to_string(),
         };
-        let meta = ccswitch_meta.get(&skill.directory.to_ascii_lowercase());
-        skill.update_status = if let Some(meta) = meta {
-            let key = (
-                meta.repo_owner.clone(),
-                meta.repo_name.clone(),
-                meta.repo_branch.clone(),
-            );
+        let db_repo_meta: Option<(String, String, String)> = conn
+            .query_row(
+                "SELECT repo_owner, repo_name, repo_branch FROM managed_skills WHERE id = ?1",
+                [&skill.id],
+                |row| {
+                    let owner: Option<String> = row.get(0)?;
+                    let name: Option<String> = row.get(1)?;
+                    let branch: Option<String> = row.get(2)?;
+                    Ok((owner, name, branch))
+                },
+            )
+            .ok()
+            .and_then(|(owner, name, branch)| {
+                let owner = owner?.trim().to_owned();
+                let name = name?.trim().to_owned();
+                let branch = branch
+                    .map(|b| b.trim().to_owned())
+                    .filter(|b| !b.is_empty())
+                    .unwrap_or_else(|| "main".to_owned());
+                (!owner.is_empty() && !name.is_empty()).then_some((owner, name, branch))
+            });
+        let cc_meta = ccswitch_meta.get(&skill.directory.to_ascii_lowercase());
+        let repo_key = db_repo_meta.or_else(|| {
+            cc_meta.map(|m| {
+                (
+                    m.repo_owner.clone(),
+                    m.repo_name.clone(),
+                    m.repo_branch.clone(),
+                )
+            })
+        });
+        skill.update_status = if let Some(key) = repo_key {
             let remote = remote_hash_cache
                 .entry(key.clone())
                 .or_insert_with(|| download_repo_skill_hashes(&key.0, &key.1, &key.2));
             match remote {
                 Ok(remote_hashes) => {
                     let remote_hash = remote_hashes.get(&skill.directory.to_ascii_lowercase());
-                    let local_hash = skill.content_hash.as_ref().or(meta.content_hash.as_ref());
+                    let local_hash = skill
+                        .content_hash
+                        .as_ref()
+                        .or_else(|| cc_meta.and_then(|m| m.content_hash.as_ref()));
                     match (local_hash, remote_hash) {
                         (Some(local), Some(remote)) if local != remote => "有新版本".to_string(),
                         (Some(_), Some(_)) => "已是最新".to_string(),

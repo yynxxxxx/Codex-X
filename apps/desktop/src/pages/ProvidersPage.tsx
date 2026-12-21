@@ -13,11 +13,14 @@ import {
   FilePlus2,
   Gauge,
   GripVertical,
+  Link2,
   Loader2,
   PencilLine,
   Plus,
   RefreshCw,
+  Share2,
   Trash2,
+  Users,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import type { Ref } from "react";
@@ -190,6 +193,14 @@ export type ProvidersPageProps = {
   fetchingModels: boolean;
   onImportCcSwitch: () => void;
   onAddProvider: () => void;
+  onOpenBatchOfficialImport?: () => void;
+  onOpenDeepLinkImport?: () => void;
+  onShareProviderLink?: (row: ProviderRow) => void;
+  onOpenFailoverSettings?: () => void;
+  providerLatencies?: Record<string, { ok: boolean; durationMs: number; status?: number | null }>;
+  providerProxyMode?: "inherit" | "direct" | "custom";
+  providerProxyUrl?: string;
+  onProviderProxyChange?: (mode: "inherit" | "direct" | "custom", url: string) => void;
   onPresetSelect: (id: string) => void;
   onPresetVariantSelect: (id: string) => void;
   onLoadCcSwitchOfficial: () => void;
@@ -336,7 +347,7 @@ function ContextWindowControl({
         label={lang === "zh" ? "开启 1M 上下文窗口" : "Enable 1M context window"}
         checked={Boolean(settings?.enabled)}
         onCheckedChange={(enabled) => void toggle(enabled)}
-        disabled={disabled || changing || !settings || settings.configText !== configText}
+        disabled={disabled || changing}
       />
       {error ? (
         <span className="cx-providers-context-error" role="status" title={error}>
@@ -429,13 +440,17 @@ function ListPage({
   orderBusy,
   onImportCcSwitch,
   onAddProvider,
+  onOpenBatchOfficialImport,
+  onOpenDeepLinkImport,
+  onShareProviderLink,
+  providerLatencies,
   onEnableProvider,
   onTestProvider,
   onEditProvider,
   onDuplicateProvider,
   onDeleteProvider,
   onReorderProviders,
-}: Pick<ProvidersPageProps, "lang" | "configDir" | "copy" | "providerRows" | "providerBalances" | "loading" | "testingId" | "actionBusy" | "activationBusy" | "orderBusy" | "onReorderProviders" | "onImportCcSwitch" | "onAddProvider" | "onEnableProvider" | "onTestProvider" | "onEditProvider" | "onDuplicateProvider" | "onDeleteProvider">) {
+}: Pick<ProvidersPageProps, "lang" | "configDir" | "copy" | "providerRows" | "providerBalances" | "providerLatencies" | "loading" | "testingId" | "actionBusy" | "activationBusy" | "orderBusy" | "onReorderProviders" | "onImportCcSwitch" | "onAddProvider" | "onOpenBatchOfficialImport" | "onOpenDeepLinkImport" | "onShareProviderLink" | "onEnableProvider" | "onTestProvider" | "onEditProvider" | "onDuplicateProvider" | "onDeleteProvider">) {
   const [providerToDelete, setProviderToDelete] = useState<ProviderRow | null>(null);
   const [quotaSelection, setQuotaSelection] = useState<{ id: string; configDir: string; email: string | null } | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -541,6 +556,30 @@ function ListPage({
           <p>{copy.subtitle}</p>
         </div>
         <div className="cx-providers-header-actions">
+          {onOpenBatchOfficialImport && (
+            <button
+              type="button"
+              className="cx-providers-button cx-providers-button--secondary"
+              onClick={onOpenBatchOfficialImport}
+              disabled={providerActionsBusy}
+              title={lang === "zh" ? "一次选择多个官方 auth.json 文件或粘贴 JSON 数组批量导入" : "Batch import multiple official auth.json files or a JSON array"}
+            >
+              <Users size={15} aria-hidden="true" />
+              {lang === "zh" ? "批量导入账号" : "Batch accounts"}
+            </button>
+          )}
+          {onOpenDeepLinkImport && (
+            <button
+              type="button"
+              className="cx-providers-button cx-providers-button--secondary"
+              onClick={onOpenDeepLinkImport}
+              disabled={providerActionsBusy}
+              title={lang === "zh" ? "粘贴他人分享的 codexx:// 供应商模板链接，一键填充接口地址与模型" : "Paste a shared codexx:// provider template link"}
+            >
+              <Link2 size={15} aria-hidden="true" />
+              {lang === "zh" ? "导入配置链接" : "Import link"}
+            </button>
+          )}
           <button
             type="button"
             className="cx-providers-button cx-providers-button--secondary"
@@ -623,6 +662,22 @@ function ListPage({
                         {row.sourceLabel}
                       </span>
                     )}
+                    {providerLatencies?.[testingKey] && (
+                      <span
+                        className={`cx-providers-latency-badge ${providerLatencies[testingKey].ok ? "is-ok" : "is-fail"}`}
+                        title={
+                          providerLatencies[testingKey].ok
+                            ? (lang === "zh" ? `最近测速连通正常：${providerLatencies[testingKey].durationMs}ms` : `Reachable in ${providerLatencies[testingKey].durationMs}ms`)
+                            : (lang === "zh" ? `最近测速失败${providerLatencies[testingKey].status ? ` (HTTP ${providerLatencies[testingKey].status})` : ""}` : "Last connection test failed")
+                        }
+                      >
+                        {providerLatencies[testingKey].ok
+                          ? `${providerLatencies[testingKey].durationMs}ms`
+                          : providerLatencies[testingKey].status
+                            ? `HTTP ${providerLatencies[testingKey].status}`
+                            : (lang === "zh" ? "失败" : "Fail")}
+                      </span>
+                    )}
                   </div>
                   <code title={row.baseUrl || copy.noBaseUrlLabel}>{row.baseUrl || copy.noBaseUrlLabel}</code>
                   <div className="cx-providers-row-model" title={row.model || modelName}><span>{lang === "zh" ? "模型" : "Model"}</span><b>{modelName}</b>{row.modelDisplayName && row.modelDisplayName !== row.model && <code>{row.model}</code>}</div>
@@ -666,6 +721,14 @@ function ListPage({
                 )}
                 {row.duplicable && (
                   <ActionIconButton icon={Copy} label={copy.duplicateLabel} onClick={() => onDuplicateProvider(row)} disabled={providerActionsBusy} />
+                )}
+                {row.source === "local" && onShareProviderLink && (
+                  <ActionIconButton
+                    icon={Share2}
+                    label={lang === "zh" ? "复制 codexx:// 分享链接（不含密钥）" : "Copy codexx:// share link (without key)"}
+                    onClick={() => onShareProviderLink(row)}
+                    disabled={providerActionsBusy}
+                  />
                 )}
                 {(row.deletable || isProtectedOfficial) && (
                   <ActionIconButton
@@ -771,7 +834,8 @@ function OfficialForm({
   onLoadCcSwitchOfficial,
   onLoadCurrentOfficial,
   onResetOfficial,
-}: Pick<ProvidersPageProps, "lang" | "copy" | "creatingProvider" | "selectedPresetId" | "selectedPresetVariantId" | "onPresetSelect" | "onPresetVariantSelect" | "officialForm" | "officialModels" | "officialModelsLoading" | "officialDraftSyncing" | "officialDraftSyncError" | "onRefreshOfficialModels" | "officialProfileIsDefault" | "canLoadCurrentOfficial" | "officialAuthRef" | "officialTomlRef" | "officialInfo" | "loading" | "actionBusy" | "onCancelMode" | "onOfficialNameChange" | "onOfficialModelChange" | "onOfficialAuthChange" | "onOfficialConfigChange" | "onSaveOfficial" | "onLoadCcSwitchOfficial" | "onLoadCurrentOfficial" | "onResetOfficial">) {
+  hideHeaderAndPresets = false,
+}: Pick<ProvidersPageProps, "lang" | "copy" | "creatingProvider" | "selectedPresetId" | "selectedPresetVariantId" | "onPresetSelect" | "onPresetVariantSelect" | "officialForm" | "officialModels" | "officialModelsLoading" | "officialDraftSyncing" | "officialDraftSyncError" | "onRefreshOfficialModels" | "officialProfileIsDefault" | "canLoadCurrentOfficial" | "officialAuthRef" | "officialTomlRef" | "officialInfo" | "loading" | "actionBusy" | "onCancelMode" | "onOfficialNameChange" | "onOfficialModelChange" | "onOfficialAuthChange" | "onOfficialConfigChange" | "onSaveOfficial" | "onLoadCcSwitchOfficial" | "onLoadCurrentOfficial" | "onResetOfficial"> & { hideHeaderAndPresets?: boolean }) {
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
   const [contextWindowBusy, setContextWindowBusy] = useState(false);
   const [authImportBusy, setAuthImportBusy] = useState(false);
@@ -783,7 +847,11 @@ function OfficialForm({
   useEffect(() => () => { authImportRequest.current += 1; }, []);
   const loadingCcSwitch = actionBusy === "loadCcSwitchOfficial";
   const loadingCurrent = actionBusy === "loadCurrentOfficial";
-  const formBusy = loading || actionBusy === "loadOfficialDraft" || loadingCcSwitch || loadingCurrent || contextWindowBusy || authImportBusy;
+  const loadingDraft = actionBusy === "loadOfficialDraft";
+  // Avoid flashing inputs disabled during fast (<180ms) local template reads while
+  // still guarding destructive/save actions until the draft finishes hydrating.
+  const inputsBusy = loading || loadingCcSwitch || loadingCurrent || contextWindowBusy || authImportBusy;
+  const formBusy = inputsBusy || loadingDraft;
   const showDefaultActions = officialProfileIsDefault && !creatingProvider;
   const profileHint = lang === "zh"
     ? "认证内容可留空；保存并启用后，在 Codex 中完成登录。复制官方供应商会保留原认证，并可修改名称。"
@@ -814,22 +882,27 @@ function OfficialForm({
 
   return (
     <>
-      <ModeHeader
-        eyebrow={copy.officialEyebrow}
-        title={creatingProvider ? copy.formAddTitle : copy.officialTitle}
-        description={showDefaultActions ? `${copy.officialHint} ${profileHint}` : profileHint}
-        cancelLabel={copy.cancelLabel}
-        onCancel={onCancelMode}
-        disabled={formBusy}
-      />
-      <ProviderPresetSection lang={lang} creatingProvider={creatingProvider} selectedPresetId={selectedPresetId} selectedPresetVariantId={selectedPresetVariantId} onPresetSelect={onPresetSelect} onPresetVariantSelect={onPresetVariantSelect} disabled={formBusy || officialDraftSyncing} />
+      {!hideHeaderAndPresets && (
+        <>
+          <ModeHeader
+            eyebrow={copy.officialEyebrow}
+            title={creatingProvider ? copy.formAddTitle : copy.officialTitle}
+            description={showDefaultActions ? `${copy.officialHint} ${profileHint}` : profileHint}
+            cancelLabel={copy.cancelLabel}
+            onCancel={onCancelMode}
+            disabled={inputsBusy}
+          />
+          <ProviderPresetSection lang={lang} creatingProvider={creatingProvider} selectedPresetId={selectedPresetId} selectedPresetVariantId={selectedPresetVariantId} onPresetSelect={onPresetSelect} onPresetVariantSelect={onPresetVariantSelect} disabled={loading} />
+        </>
+      )}
+      {hideHeaderAndPresets && <p className="cx-providers-official-create-hint">{profileHint}</p>}
       <div className="cx-providers-info-grid">
         <div><span>{copy.officialUrlLabel}</span><code>{officialInfo.officialUrl}</code></div>
         <div><span>{copy.authPathLabel}</span><code>{officialInfo.authPath}</code></div>
         <div><span>{copy.officialCurrentLabel}</span><code>{officialInfo.current}</code></div>
       </div>
       <div className="cx-providers-form-grid cx-providers-form-grid--official">
-        <Field label={copy.nameLabel}><input value={officialForm.providerName} onChange={(event) => onOfficialNameChange(event.target.value)} disabled={formBusy} /></Field>
+        <Field label={copy.nameLabel}><input value={officialForm.providerName} onChange={(event) => onOfficialNameChange(event.target.value)} disabled={inputsBusy} /></Field>
         <FieldGroup label={copy.modelLabel}>
           <div className="cx-providers-model-input-row">
             <ComboBox value={officialForm.model} aria-label={copy.modelLabel}
@@ -841,9 +914,9 @@ function OfficialForm({
                   badge: model.isDefault ? (lang === "zh" ? "推荐" : "Recommended") : undefined })),
               ]}
               emptyText={lang === "zh" ? "没有匹配项，可直接输入模型 ID" : "No matches. You can enter a model ID."}
-              onValueChange={onOfficialModelChange} disabled={formBusy} />
+              onValueChange={onOfficialModelChange} disabled={inputsBusy} />
             <button type="button" className="cx-providers-button cx-providers-button--secondary cx-providers-button--small cx-providers-fetch-models"
-              disabled={formBusy || officialModelsLoading || !onRefreshOfficialModels} onClick={onRefreshOfficialModels}
+              disabled={inputsBusy || officialModelsLoading || !onRefreshOfficialModels} onClick={onRefreshOfficialModels}
               title={lang === "zh" ? "刷新官方模型目录" : "Refresh official model catalog"} aria-label={lang === "zh" ? "刷新官方模型目录" : "Refresh official model catalog"}>
               <RefreshCw size={14} className={officialModelsLoading ? "cx-providers-spin" : undefined} aria-hidden="true" />
               {lang === "zh" ? "刷新" : "Refresh"}
@@ -859,7 +932,7 @@ function OfficialForm({
       <div className="cx-providers-editor-field">
         <div className="cx-providers-context-heading">
           <span>{copy.officialTomlLabel}</span>
-          <ContextWindowControl lang={lang} configText={officialForm.configText} onConfigChange={onOfficialConfigChange} disabled={formBusy || officialDraftSyncing} onBusyChange={setContextWindowBusy} />
+          <ContextWindowControl lang={lang} configText={officialForm.configText} onConfigChange={onOfficialConfigChange} disabled={inputsBusy || officialDraftSyncing} onBusyChange={setContextWindowBusy} />
         </div>
         <textarea
           ref={officialTomlRef}
@@ -867,13 +940,13 @@ function OfficialForm({
           value={officialForm.configText}
           aria-label={copy.officialTomlLabel}
           onChange={(event) => onOfficialConfigChange(event.target.value)}
-          disabled={formBusy}
+          disabled={inputsBusy}
           spellCheck={false}
         />
       </div>
       <FieldGroup label={copy.officialAuthLabel} className="cx-providers-editor-field">
         <div className="cx-providers-context-heading">
-          <button type="button" className="cx-providers-button cx-providers-button--secondary" disabled={formBusy || officialDraftSyncing} onClick={() => authFileRef.current?.click()}>
+          <button type="button" className="cx-providers-button cx-providers-button--secondary" disabled={inputsBusy || officialDraftSyncing} onClick={() => authFileRef.current?.click()}>
             <Download size={14} aria-hidden="true" />{lang === "zh" ? "导入 auth.json 文件" : "Import auth.json file"}
           </button>
           <input ref={authFileRef} type="file" accept=".json,application/json" hidden onChange={event => {
@@ -889,7 +962,7 @@ function OfficialForm({
           aria-label={copy.officialAuthLabel}
           value={officialForm.authJson}
           onChange={(event) => onOfficialAuthChange(event.target.value)}
-          disabled={formBusy}
+          disabled={inputsBusy}
           wrap="soft"
           spellCheck={false}
         />
@@ -969,7 +1042,12 @@ function ProviderForm({
   onProviderHeadersConfigChange,
   onResetProviderToml,
   onSaveProvider,
-}: Pick<ProvidersPageProps, "lang" | "copy" | "creatingProvider" | "selectedPresetId" | "selectedPresetVariantId" | "onPresetSelect" | "onPresetVariantSelect" | "providerForm" | "providerModelMappings" | "onProviderModelMappingsChange" | "loading" | "editingProviderId" | "providerAuthPreview" | "providerTomlDraft" | "providerTomlRef" | "apiKeyVisible" | "availableModels" | "fetchingModels" | "onCancelMode" | "onApiKeyChange" | "onBaseUrlChange" | "onProviderNameChange" | "onProviderModelChange" | "onFetchModels" | "onUpstreamApiChange" | "onRequiresAuthChange" | "onToggleApiKeyVisibility" | "onProviderTomlDraftChange" | "onProviderHeadersConfigChange" | "onResetProviderToml" | "onSaveProvider">) {
+  onOpenFailoverSettings,
+  providerProxyMode = "inherit",
+  providerProxyUrl = "",
+  onProviderProxyChange,
+  hideHeaderAndPresets = false,
+}: Pick<ProvidersPageProps, "lang" | "copy" | "creatingProvider" | "selectedPresetId" | "selectedPresetVariantId" | "onPresetSelect" | "onPresetVariantSelect" | "providerForm" | "providerModelMappings" | "onProviderModelMappingsChange" | "loading" | "editingProviderId" | "providerAuthPreview" | "providerTomlDraft" | "providerTomlRef" | "apiKeyVisible" | "availableModels" | "fetchingModels" | "onCancelMode" | "onApiKeyChange" | "onBaseUrlChange" | "onProviderNameChange" | "onProviderModelChange" | "onFetchModels" | "onUpstreamApiChange" | "onRequiresAuthChange" | "onToggleApiKeyVisibility" | "onProviderTomlDraftChange" | "onProviderHeadersConfigChange" | "onResetProviderToml" | "onSaveProvider" | "onOpenFailoverSettings" | "providerProxyMode" | "providerProxyUrl" | "onProviderProxyChange"> & { hideHeaderAndPresets?: boolean }) {
   const [contextWindowBusy, setContextWindowBusy] = useState(false);
   const [headersBusy, setHeadersBusy] = useState(false);
   const [headersValid, setHeadersValid] = useState(true);
@@ -981,15 +1059,19 @@ function ProviderForm({
 
   return (
     <>
-      <ModeHeader
-        eyebrow={copy.formEyebrow}
-        title={editingProviderId ? copy.formEditTitle : copy.formAddTitle}
-        description={copy.formHint}
-        cancelLabel={copy.cancelLabel}
-        onCancel={onCancelMode}
-        disabled={formBusy}
-      />
-      <ProviderPresetSection lang={lang} creatingProvider={creatingProvider} selectedPresetId={selectedPresetId} selectedPresetVariantId={selectedPresetVariantId} onPresetSelect={onPresetSelect} onPresetVariantSelect={onPresetVariantSelect} disabled={formBusy} />
+      {!hideHeaderAndPresets && (
+        <>
+          <ModeHeader
+            eyebrow={copy.formEyebrow}
+            title={editingProviderId ? copy.formEditTitle : copy.formAddTitle}
+            description={copy.formHint}
+            cancelLabel={copy.cancelLabel}
+            onCancel={onCancelMode}
+            disabled={inputsBusy}
+          />
+          <ProviderPresetSection lang={lang} creatingProvider={creatingProvider} selectedPresetId={selectedPresetId} selectedPresetVariantId={selectedPresetVariantId} onPresetSelect={onPresetSelect} onPresetVariantSelect={onPresetVariantSelect} disabled={loading} />
+        </>
+      )}
 
       <section className="cx-providers-form-section">
         <div className="cx-providers-section-heading">
@@ -1056,7 +1138,43 @@ function ProviderForm({
               {lang === "zh"
                 ? "Codex 仍使用 Responses。本协议需在设置中开启本地路由和配置接管；使用期间请保持 Codex-X 运行。关闭路由前请切回 Responses 供应商或官方账号；退出期间请求会暂停，重开后自动恢复。"
                 : "Codex still uses Responses. Enable the local router and config takeover in Settings, and keep Codex-X running. Switch to a Responses provider or official account before disabling the router. Requests pause while Codex-X is closed and resume after reopening."}
+              {onOpenFailoverSettings && (
+                <button
+                  type="button"
+                  className="cx-providers-inline-jump"
+                  onClick={onOpenFailoverSettings}
+                >
+                  {lang === "zh" ? "前往开启本地路由 →" : "Open Routing & Failover →"}
+                </button>
+              )}
             </p>
+          )}
+          {onProviderProxyChange && (
+            <FieldGroup label={lang === "zh" ? "此供应商出口代理（可选覆盖）" : "Per-provider outbound proxy (optional)"} className="cx-providers-field--full">
+              <div className="cx-providers-proxy-override">
+                <Select
+                  value={providerProxyMode}
+                  onValueChange={(value) => onProviderProxyChange(value as "inherit" | "direct" | "custom", providerProxyUrl)}
+                  disabled={inputsBusy}
+                  aria-label={lang === "zh" ? "供应商出口代理模式" : "Provider proxy mode"}
+                  options={[
+                    { value: "inherit", label: lang === "zh" ? "跟随全局代理设置（默认）" : "Inherit global proxy (default)" },
+                    { value: "direct", label: lang === "zh" ? "强制直连（不走代理）" : "Force direct (no proxy)" },
+                    { value: "custom", label: lang === "zh" ? "为此供应商单独指定代理" : "Custom proxy URL for this provider" },
+                  ]}
+                />
+                {providerProxyMode === "custom" && (
+                  <input
+                    type="text"
+                    spellCheck={false}
+                    value={providerProxyUrl}
+                    onChange={(event) => onProviderProxyChange("custom", event.target.value)}
+                    placeholder="http://127.0.0.1:7890 / socks5h://127.0.0.1:1080"
+                    disabled={inputsBusy}
+                  />
+                )}
+              </div>
+            </FieldGroup>
           )}
           <Checkbox
             className="cx-providers-checkbox cx-providers-checkbox--full"
@@ -1069,7 +1187,8 @@ function ProviderForm({
       </section>
 
       <ProviderHeadersControl
-        key={`headers:${editingProviderId ?? "new-provider"}:${selectedPresetId}:${selectedPresetVariantId}:${headersRevision}`}
+        key={`headers:${editingProviderId ?? "new-provider"}`}
+        resetToken={`${selectedPresetId}:${selectedPresetVariantId}:${headersRevision}`}
         lang={lang}
         configText={providerTomlDraft}
         disabled={inputsBusy}
@@ -1117,7 +1236,8 @@ function ProviderForm({
 }
 
 export function ProvidersPage(props: ProvidersPageProps) {
-  const pageKey = props.creatingProvider && props.mode !== "list"
+  const isCreating = props.creatingProvider && props.mode !== "list";
+  const pageKey = isCreating
     ? "providers:add"
     : `providers:${props.mode}`;
 
@@ -1125,8 +1245,29 @@ export function ProvidersPage(props: ProvidersPageProps) {
     <PageTransition pageKey={pageKey}>
       <section className={`cx-providers cx-page cx-providers--${props.mode}`}>
         {props.mode === "list" && <ListPage {...props} />}
-        {props.mode === "official" && <OfficialForm {...props} />}
-        {props.mode === "form" && <ProviderForm {...props} />}
+        {isCreating && (
+          <>
+            <ModeHeader
+              eyebrow={props.copy.formEyebrow}
+              title={props.copy.formAddTitle}
+              description={props.copy.formHint}
+              cancelLabel={props.copy.cancelLabel}
+              onCancel={props.onCancelMode}
+              disabled={props.loading}
+            />
+            <ProviderPresetSection
+              lang={props.lang}
+              creatingProvider={props.creatingProvider}
+              selectedPresetId={props.selectedPresetId}
+              selectedPresetVariantId={props.selectedPresetVariantId}
+              onPresetSelect={props.onPresetSelect}
+              onPresetVariantSelect={props.onPresetVariantSelect}
+              disabled={props.loading}
+            />
+          </>
+        )}
+        {props.mode === "official" && <OfficialForm {...props} hideHeaderAndPresets={isCreating} />}
+        {props.mode === "form" && <ProviderForm {...props} hideHeaderAndPresets={isCreating} />}
       </section>
     </PageTransition>
   );

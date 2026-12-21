@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { parseRoutingDraft, routingDraft, routingFields, sameRoutingDraft } from "../src/routingSettings.ts";
+import { applyRoutingPreset, detectRoutingPreset, parseRoutingDraft, routingDraft, routingFields, routingPresets, sameRoutingDraft } from "../src/routingSettings.ts";
 
 const saved = () => ({ version: 2, routerEnabled: false, takeoverEnabled: false, autoFailoverEnabled: false, listenAddress: "127.0.0.1", listenPort: 15721,
   providerIds: [], maxRetries: 3, streamingFirstByteTimeout: 60, streamingIdleTimeout: 120, nonStreamingTimeout: 600,
@@ -66,4 +66,16 @@ test("draft comparison detects independent switch, listening, tuning and queue c
   for (const change of [{ routerEnabled: true }, { takeoverEnabled: true }, { autoFailoverEnabled: true }, { listenAddress: "::1" }, { listenPort: "15722" }, { providerIds: ["b", "a"] }, ...routingFields.map(({ key }) => ({ [key]: original[key] + "0" }))]) {
     assert.equal(sameRoutingDraft(original, { ...original, ...change }), false);
   }
+});
+
+test("routing presets are valid and roundtrip cleanly through detectRoutingPreset", () => {
+  const base = routingDraft(saved());
+  assert.equal(detectRoutingPreset(base), "balanced");
+  for (const preset of routingPresets) {
+    const applied = applyRoutingPreset(base, preset.id);
+    assert.equal(detectRoutingPreset(applied), preset.id);
+    const parsed = parseRoutingDraft(applied);
+    assert.ok(parsed.settings, `preset ${preset.id} should parse cleanly`);
+  }
+  assert.equal(detectRoutingPreset({ ...base, maxRetries: "9" }), "custom");
 });

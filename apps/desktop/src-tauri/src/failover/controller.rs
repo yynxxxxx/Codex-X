@@ -114,15 +114,15 @@ pub(crate) struct ProviderChoice {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct FailoverStatus {
-    settings: FailoverSettings,
-    running: bool,
-    takeover_active: bool,
-    auto_failover_active: bool,
-    address: Option<String>,
-    primary: Option<ProviderChoice>,
-    providers: Vec<ProviderChoice>,
-    runtime: ProxySnapshot,
-    message: Option<String>,
+    pub(crate) settings: FailoverSettings,
+    pub(crate) running: bool,
+    pub(crate) takeover_active: bool,
+    pub(crate) auto_failover_active: bool,
+    pub(crate) address: Option<String>,
+    pub(crate) primary: Option<ProviderChoice>,
+    pub(crate) providers: Vec<ProviderChoice>,
+    pub(crate) runtime: ProxySnapshot,
+    pub(crate) message: Option<String>,
 }
 
 struct Running {
@@ -155,6 +155,7 @@ fn changed(dir: &Path) {
             serde_json::json!({"codexDir":dir.display().to_string()}),
         );
     }
+    crate::desktop_lifecycle::refresh_system_tray_async();
 }
 
 fn notices() -> &'static (
@@ -691,6 +692,7 @@ fn route(provider: &SavedProvider) -> Result<ProxyRoute> {
         headers,
         models: provider_models(provider).into_iter().collect(),
         default_model: provider.model.clone(),
+        proxy: crate::network_proxy::effective_proxy_for_provider(Some(provider.id.as_str())),
     })
 }
 
@@ -1243,16 +1245,12 @@ pub(crate) fn save_settings(
     {
         return Err(CodexxError::Config("当前供应商需要协议转换。请先切换到 Responses 供应商或官方账号，再关闭 Codex 接管或路由服务。".into()));
     }
-    if let Some(runtime) = runtimes.get(&dir) {
-        if settings.router_enabled
-            && (config::listen_ip(&settings.listen_address)? != runtime.proxy.listen_address()
+    let target_ip = config::listen_ip(&settings.listen_address)?;
+    let rebind_required = runtimes.get(&dir).is_some_and(|runtime| {
+        settings.router_enabled
+            && (target_ip != runtime.proxy.listen_address()
                 || settings.listen_port != runtime.proxy.port())
-        {
-            return Err(CodexxError::Config(
-                "请先关闭路由服务，再修改监听地址或端口".into(),
-            ));
-        }
-    }
+    });
     let enable_auto = settings.auto_failover_enabled && !old.settings.auto_failover_enabled;
     if enable_auto && (!settings.router_enabled || !settings.takeover_enabled) {
         return Err(CodexxError::Config(
@@ -1283,6 +1281,7 @@ pub(crate) fn save_settings(
     let mut expected = before.clone();
     let mut runtime = runtimes.remove(&dir);
     let was_running = runtime.is_some();
+    let mut rebind_replaced_old = false;
     let old_journal = runtime.as_ref().and_then(|r| r.journal.clone());
     let old_routes = runtime
         .as_ref()
@@ -1311,6 +1310,30 @@ pub(crate) fn save_settings(
                 runtime.proxy.shutdown();
             }
             return Ok(());
+        }
+        if rebind_required {
+            if let Some(mut prev) = runtime.take() {
+                let same_port = settings.listen_port == prev.proxy.port();
+                detach_route(&dir, &old, &mut prev)?;
+                expected = FileCheckpoint::capture(&dir)?;
+                if same_port {
+                    prev.proxy.shutdown();
+                    rebind_replaced_old = true;
+                    runtime = Some(start_listener(&dir, &record)?);
+                } else {
+                    match start_listener(&dir, &record) {
+                        Ok(next_runtime) => {
+                            prev.proxy.shutdown();
+                            rebind_replaced_old = true;
+                            runtime = Some(next_runtime);
+                        }
+                        Err(error) => {
+                            runtime = Some(prev);
+                            return Err(error);
+                        }
+                    }
+                }
+            }
         }
         if runtime.is_none() {
             runtime = Some(start_listener(&dir, &record)?);
@@ -1344,7 +1367,18 @@ pub(crate) fn save_settings(
         let restored = before
             .restore(&dir, &expected)
             .and_then(|()| save_record(&dir, &old));
-        if let Some(active) = runtime.as_mut() {
+        if rebind_replaced_old {
+            if let Some(active) = runtime.take() {
+                active.proxy.shutdown();
+            }
+            if was_running && restored.is_ok() {
+                if let Ok(mut restarted) = start_listener(&dir, &old) {
+                    restarted.journal = old_journal;
+                    let _ = update_runtime(&mut restarted, old_routes, old_options);
+                    runtime = Some(restarted);
+                }
+            }
+        } else if let Some(active) = runtime.as_mut() {
             if was_running {
                 active.journal = old_journal;
                 let _ = update_runtime(active, old_routes, old_options);
@@ -1528,6 +1562,108 @@ pub(crate) fn reset_health(
         runtime.proxy.reset_breakers(provider_id.as_deref());
     }
     status_locked(&dir, load_record(&dir)?, runtimes.get(&dir))
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct QueuePreflightItem {
+    pub(crate) id: String,
+    pub(crate) provider_name: String,
+    pub(crate) ok: bool,
+    pub(crate) status: Option<u16>,
+    pub(crate) duration_ms: u64,
+    pub(crate) message: String,
+}
+
+pub(crate) fn test_queue_preflight(
+    config_dir: Option<String>,
+    provider_ids: Option<Vec<String>>,
+) -> Result<Vec<QueuePreflightItem>> {
+    let dir = directory(config_dir)?;
+    let target_ids = match provider_ids {
+        Some(ids) => ids,
+        None => load_record(&dir)?.settings.provider_ids,
+    };
+    let mut deduped = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for id in target_ids {
+        if seen.insert(id.clone()) && deduped.len() < 16 {
+            deduped.push(id);
+        }
+    }
+    if deduped.is_empty() {
+        return Ok(Vec::new());
+    }
+    let conn = crate::app_db::open()?;
+    let saved = list_saved_providers_on_connection(&conn)?;
+    let saved_map: HashMap<String, SavedProvider> = saved
+        .into_iter()
+        .map(|provider| (provider.id.clone(), provider))
+        .collect();
+
+    let results: Vec<QueuePreflightItem> = std::thread::scope(|scope| {
+        let handles: Vec<_> = deduped
+            .iter()
+            .map(|id| {
+                let id = id.clone();
+                let provider = saved_map.get(&id).cloned();
+                scope.spawn(move || {
+                    let Some(provider) = provider else {
+                        return QueuePreflightItem {
+                            id,
+                            provider_name: "已删除供应商".into(),
+                            ok: false,
+                            status: None,
+                            duration_ms: 0,
+                            message: "该供应商已从本地列表中移除".into(),
+                        };
+                    };
+                    if let Err(err) = route(&provider) {
+                        return QueuePreflightItem {
+                            id: provider.id,
+                            provider_name: provider.provider_name,
+                            ok: false,
+                            status: None,
+                            duration_ms: 0,
+                            message: err.to_string(),
+                        };
+                    }
+                    let started = std::time::Instant::now();
+                    match crate::providers::test_provider_connection_with_options_inner(
+                        provider.base_url.clone(),
+                        provider.api_key.clone(),
+                        provider.upstream_api.clone(),
+                        provider.toml_config.clone(),
+                        None,
+                        None,
+                        Some(provider.id.clone()),
+                    ) {
+                        Ok(res) => QueuePreflightItem {
+                            id: provider.id,
+                            provider_name: provider.provider_name,
+                            ok: res.ok,
+                            status: res.status,
+                            duration_ms: res.duration_ms as u64,
+                            message: res.message,
+                        },
+                        Err(err) => QueuePreflightItem {
+                            id: provider.id,
+                            provider_name: provider.provider_name,
+                            ok: false,
+                            status: None,
+                            duration_ms: started.elapsed().as_millis() as u64,
+                            message: err.to_string(),
+                        },
+                    }
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .filter_map(|handle| handle.join().ok())
+            .collect()
+    });
+    Ok(results)
 }
 
 fn record_selection(

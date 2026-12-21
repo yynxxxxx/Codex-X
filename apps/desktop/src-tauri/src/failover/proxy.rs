@@ -8,7 +8,7 @@ use super::protocol::{self, UpstreamApi};
 use crate::error::{CodexxError, Result};
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -27,6 +27,8 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 const CLIENT_IDLE_TIMEOUT: Duration = Duration::from_secs(10);
 const CLIENT_REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 
+const MAX_RECENT_EVENTS: usize = 20;
+
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct ProxyRoute {
     pub(crate) id: String,
@@ -38,6 +40,19 @@ pub(crate) struct ProxyRoute {
     pub(crate) default_model: String,
     pub(crate) official: Option<OfficialRouteSpec>,
     pub(crate) protocol: UpstreamApi,
+    pub(crate) proxy: crate::network_proxy::EffectiveProxy,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ProxyEvent {
+    pub(crate) timestamp: String,
+    pub(crate) provider_id: String,
+    pub(crate) provider_name: String,
+    pub(crate) outcome: String,
+    pub(crate) status: Option<u16>,
+    pub(crate) duration_ms: u64,
+    pub(crate) detail: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -53,6 +68,7 @@ pub(crate) struct ProxySnapshot {
     pub(crate) failure_count: u64,
     pub(crate) uptime_seconds: u64,
     pub(crate) last_request_at: Option<String>,
+    pub(crate) recent_events: Vec<ProxyEvent>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -109,6 +125,29 @@ struct Statistics {
     success_count: u64,
     failure_count: u64,
     last_request_at: Option<String>,
+    recent_events: VecDeque<ProxyEvent>,
+}
+
+fn push_event(
+    stats: &mut Statistics,
+    route: &ProxyRoute,
+    outcome: &str,
+    status: Option<u16>,
+    duration_ms: u64,
+    detail: Option<String>,
+) {
+    stats.recent_events.push_front(ProxyEvent {
+        timestamp: chrono::Utc::now().to_rfc3339(),
+        provider_id: route.id.clone(),
+        provider_name: route.name.clone(),
+        outcome: outcome.to_owned(),
+        status,
+        duration_ms,
+        detail,
+    });
+    while stats.recent_events.len() > MAX_RECENT_EVENTS {
+        stats.recent_events.pop_back();
+    }
 }
 
 #[derive(Clone)]
@@ -128,7 +167,7 @@ struct Shared {
     port: u16,
     token: String,
     started: Instant,
-    http_client: reqwest::Client,
+    proxy_clients: RwLock<HashMap<crate::network_proxy::EffectiveProxy, reqwest::Client>>,
     loopback_client: reqwest::Client,
     #[cfg(test)]
     timing_unit: Mutex<Duration>,
@@ -168,12 +207,17 @@ impl ProxyHandle {
             .map_err(|_| CodexxError::Config("无法读取本地路由端口".into()))?
             .port();
         reject_self_routes(&routes, address, port)?;
-        let http_client = reqwest::Client::builder()
+        let default_http_client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(CONNECT_TIMEOUT)
             .user_agent("Codex-X/auto-failover")
             .build()
             .map_err(|_| CodexxError::Config("无法初始化本地路由网络客户端".into()))?;
+        let mut initial_clients = HashMap::new();
+        initial_clients.insert(
+            crate::network_proxy::EffectiveProxy::System,
+            default_http_client,
+        );
         let loopback_client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(CONNECT_TIMEOUT)
@@ -202,7 +246,7 @@ impl ProxyHandle {
             port,
             token,
             started: Instant::now(),
-            http_client,
+            proxy_clients: RwLock::new(initial_clients),
             loopback_client,
             #[cfg(test)]
             timing_unit: Mutex::new(Duration::from_secs(1)),
@@ -344,6 +388,7 @@ impl ProxyHandle {
             failure_count: stats.failure_count,
             uptime_seconds: self.shared.started.elapsed().as_secs(),
             last_request_at: stats.last_request_at.clone(),
+            recent_events: stats.recent_events.iter().cloned().collect(),
             providers: config
                 .routes
                 .iter()
@@ -486,6 +531,7 @@ fn same_transport(left: &ProxyRoute, right: &ProxyRoute) -> bool {
         && left.models == right.models
         && left.default_model == right.default_model
         && left.official == right.official
+        && left.proxy == right.proxy
 }
 
 struct InFlight(Arc<Shared>);
@@ -1298,6 +1344,42 @@ impl Read for UpstreamResponse {
     }
 }
 
+fn client_for_route(
+    shared: &Shared,
+    route: &ProxyRoute,
+    is_loopback: bool,
+) -> std::result::Result<reqwest::Client, &'static str> {
+    if is_loopback {
+        return Ok(shared.loopback_client.clone());
+    }
+    if let Some(client) = shared
+        .proxy_clients
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&route.proxy)
+        .cloned()
+    {
+        return Ok(client);
+    }
+    let builder = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(CONNECT_TIMEOUT)
+        .user_agent("Codex-X/auto-failover");
+    let builder = crate::network_proxy::apply_async_proxy(builder, &route.proxy)
+        .map_err(|_| "出口代理配置无效")?;
+    let client = builder.build().map_err(|_| "出口代理客户端初始化失败")?;
+    let mut cache = shared
+        .proxy_clients
+        .write()
+        .unwrap_or_else(|e| e.into_inner());
+    // Cap cache size to prevent unbounded growth across arbitrary proxy edits.
+    if cache.len() >= 16 {
+        cache.retain(|key, _| matches!(key, crate::network_proxy::EffectiveProxy::System));
+    }
+    cache.insert(route.proxy.clone(), client.clone());
+    Ok(client)
+}
+
 fn request_upstream(
     shared: &Shared,
     route: &ProxyRoute,
@@ -1306,12 +1388,13 @@ fn request_upstream(
     official: Option<&OfficialRequestAuth>,
     body: &[u8],
     model: &str,
-) -> std::result::Result<UpstreamResponse, ()> {
+) -> std::result::Result<UpstreamResponse, &'static str> {
     let mut effective = route.clone();
     if let Some(auth) = official {
         effective.base_url = auth.base_url.clone();
     }
-    let url = upstream_url_with_model(&effective, data, Some(model)).ok_or(())?;
+    let url = upstream_url_with_model(&effective, data, Some(model))
+        .ok_or("上游地址或模型名称无效")?;
     let is_loopback = reqwest::Url::parse(&url)
         .ok()
         .and_then(|url| url.host_str().map(str::to_owned))
@@ -1322,11 +1405,7 @@ fn request_upstream(
                     .parse::<IpAddr>()
                     .is_ok_and(|ip| ip.is_loopback())
         });
-    let client = if is_loopback {
-        &shared.loopback_client
-    } else {
-        &shared.http_client
-    };
+    let client = client_for_route(shared, route, is_loopback)?;
     let mut headers = reqwest::header::HeaderMap::new();
     for (name, value) in data.client_headers.iter().chain(route.headers.iter()) {
         if !forbidden_upstream_header(name)
@@ -1334,22 +1413,25 @@ fn request_upstream(
             && !name.eq_ignore_ascii_case(super::config::ROUTE_GENERATION_HEADER)
         {
             headers.insert(
-                reqwest::header::HeaderName::from_bytes(name.as_bytes()).map_err(|_| ())?,
-                reqwest::header::HeaderValue::from_str(value).map_err(|_| ())?,
+                reqwest::header::HeaderName::from_bytes(name.as_bytes())
+                    .map_err(|_| "上游请求头名称无效")?,
+                reqwest::header::HeaderValue::from_str(value)
+                    .map_err(|_| "上游请求头值无效")?,
             );
         }
     }
     if let Some(auth) = official {
         headers.remove("authorization");
         headers.remove("chatgpt-account-id");
-        let mut value =
-            reqwest::header::HeaderValue::from_str(&auth.authorization).map_err(|_| ())?;
+        let mut value = reqwest::header::HeaderValue::from_str(&auth.authorization)
+            .map_err(|_| "官方账号认证头无效")?;
         value.set_sensitive(true);
         headers.insert(reqwest::header::AUTHORIZATION, value);
         if let Some(account) = &auth.account_id {
             headers.insert(
                 "chatgpt-account-id",
-                reqwest::header::HeaderValue::from_str(account).map_err(|_| ())?,
+                reqwest::header::HeaderValue::from_str(account)
+                    .map_err(|_| "官方账号标识无效")?,
             );
         }
     } else {
@@ -1387,10 +1469,12 @@ fn request_upstream(
                 UpstreamApi::AnthropicMessages => ("x-api-key", key.to_owned()),
                 UpstreamApi::Gemini => ("x-goog-api-key", key.to_owned()),
             };
-            let mut value = reqwest::header::HeaderValue::from_str(&text).map_err(|_| ())?;
+            let mut value = reqwest::header::HeaderValue::from_str(&text)
+                .map_err(|_| "供应商 API Key 格式无效")?;
             value.set_sensitive(true);
             headers.insert(
-                reqwest::header::HeaderName::from_bytes(name.as_bytes()).map_err(|_| ())?,
+                reqwest::header::HeaderName::from_bytes(name.as_bytes())
+                    .map_err(|_| "认证头名称无效")?,
                 value,
             );
         }
@@ -1402,8 +1486,10 @@ fn request_upstream(
                 && !name.eq_ignore_ascii_case(super::config::ROUTE_GENERATION_HEADER)
             {
                 headers.insert(
-                    reqwest::header::HeaderName::from_bytes(name.as_bytes()).map_err(|_| ())?,
-                    reqwest::header::HeaderValue::from_str(value).map_err(|_| ())?,
+                    reqwest::header::HeaderName::from_bytes(name.as_bytes())
+                        .map_err(|_| "供应商请求头名称无效")?,
+                    reqwest::header::HeaderValue::from_str(value)
+                        .map_err(|_| "供应商请求头值无效")?,
                 );
             }
         }
@@ -1436,13 +1522,22 @@ fn request_upstream(
     } else {
         timing.non_streaming
     };
+    let classify_reqwest_error = |err: reqwest::Error| -> &'static str {
+        if err.is_timeout() {
+            "供应商连接或响应超时"
+        } else if err.is_connect() {
+            "无法连接到供应商或出口代理"
+        } else {
+            "供应商网络请求失败"
+        }
+    };
     let response = tauri::async_runtime::block_on(async {
         match header_timeout {
             Some(timeout) => tokio::time::timeout(timeout, request.send())
                 .await
-                .map_err(|_| ())?
-                .map_err(|_| ()),
-            None => request.send().await.map_err(|_| ()),
+                .map_err(|_| "供应商首包响应超时")?
+                .map_err(classify_reqwest_error),
+            None => request.send().await.map_err(classify_reqwest_error),
         }
     })?;
     let status = response.status().as_u16();
@@ -1661,6 +1756,7 @@ fn set_attempt_failure(
     permit: &mut Permit,
     status: Option<u16>,
     message: &'static str,
+    duration_ms: u64,
 ) {
     permit.failure();
     let current = shared
@@ -1677,11 +1773,20 @@ fn set_attempt_failure(
             health.last_status = status;
         }
     }
+    let detail = status.map_or_else(
+        || message.to_owned(),
+        |status| format!("{message}（HTTP {status}）"),
+    );
+    push_event(
+        &mut stats,
+        route,
+        "error",
+        status,
+        duration_ms,
+        Some(detail.clone()),
+    );
     if current.revision == config.revision {
-        stats.last_error = Some(status.map_or_else(
-            || message.into(),
-            |status| format!("{message}（HTTP {status}）"),
-        ));
+        stats.last_error = Some(detail);
     }
 }
 
@@ -1695,9 +1800,19 @@ fn set_success(
     status: u16,
     model: Option<&str>,
     mapped_default: bool,
+    duration_ms: u64,
 ) {
     record_completed_success(shared, permit);
-    set_selection(shared, config, route, index, status, model, mapped_default);
+    set_selection(
+        shared,
+        config,
+        route,
+        index,
+        status,
+        model,
+        mapped_default,
+        duration_ms,
+    );
 }
 
 fn record_completed_success(shared: &Shared, permit: &mut Permit) {
@@ -1706,6 +1821,7 @@ fn record_completed_success(shared: &Shared, permit: &mut Permit) {
     stats.success_count = stats.success_count.saturating_add(1);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn set_selection(
     shared: &Shared,
     config: &Configuration,
@@ -1714,6 +1830,7 @@ fn set_selection(
     status: u16,
     model: Option<&str>,
     mapped_default: bool,
+    duration_ms: u64,
 ) {
     let current = shared
         .configuration
@@ -1729,6 +1846,18 @@ fn set_selection(
     if index > 0 {
         stats.failover_count = stats.failover_count.saturating_add(1);
     }
+    push_event(
+        &mut stats,
+        route,
+        if index > 0 { "failover" } else { "success" },
+        Some(status),
+        duration_ms,
+        if index > 0 {
+            Some("已自动切换至备用供应商".into())
+        } else {
+            None
+        },
+    );
     stats.last_provider_id = Some(route.id.clone());
     stats.last_error = None;
     drop(stats);
@@ -1802,7 +1931,7 @@ fn handle_request(mut request: Request, shared: &Arc<Shared>) {
                     half_open: false,
                     completed: false,
                 };
-                set_success(shared, &config, route, &mut permit, 0, 200, None, false);
+                set_success(shared, &config, route, &mut permit, 0, 200, None, false, 0);
                 respond_buffered(
                     request,
                     BufferedResponse {
@@ -1915,9 +2044,19 @@ fn handle_request(mut request: Request, shared: &Arc<Shared>) {
         };
         let attempted_model = data.model.as_ref().map(|_| prepared.model.clone());
         let Some(mut permit) = Permit::acquire(&breakers, route, automatic) else {
+            let mut stats = lock(&shared.statistics);
+            push_event(
+                &mut stats,
+                route,
+                "skipped",
+                None,
+                0,
+                Some("熔断冷却中，已自动跳过".into()),
+            );
             continue;
         };
         attempted += 1;
+        let attempt_started = Instant::now();
         let response = match request_upstream(
             shared,
             route,
@@ -1928,14 +2067,15 @@ fn handle_request(mut request: Request, shared: &Arc<Shared>) {
             &prepared.model,
         ) {
             Ok(response) => response,
-            Err(()) => {
+            Err(reason) => {
                 set_attempt_failure(
                     shared,
                     &config,
                     route,
                     &mut permit,
                     None,
-                    "供应商连接失败或响应超时",
+                    reason,
+                    attempt_started.elapsed().as_millis() as u64,
                 );
                 if official {
                     break;
@@ -1952,6 +2092,7 @@ fn handle_request(mut request: Request, shared: &Arc<Shared>) {
                 &mut permit,
                 Some(status),
                 "供应商暂时不可用",
+                attempt_started.elapsed().as_millis() as u64,
             );
             last_response = Some((response, route.clone(), prepared));
             continue;
@@ -1964,6 +2105,7 @@ fn handle_request(mut request: Request, shared: &Arc<Shared>) {
                 &mut permit,
                 Some(status),
                 "供应商返回了不支持的重定向",
+                attempt_started.elapsed().as_millis() as u64,
             );
             fail_request(shared);
             respond_error(request, 502, "供应商返回重定向，请检查 API 地址");
@@ -1973,8 +2115,19 @@ fn handle_request(mut request: Request, shared: &Arc<Shared>) {
             // Client errors are neutral: the permit guard releases the probe,
             // but no provider-failure counters are incremented.
             fail_request(shared);
-            if let Some(health) = lock(&shared.statistics).health.get_mut(&route.id) {
-                health.last_status = Some(status);
+            {
+                let mut stats = lock(&shared.statistics);
+                if let Some(health) = stats.health.get_mut(&route.id) {
+                    health.last_status = Some(status);
+                }
+                push_event(
+                    &mut stats,
+                    route,
+                    "client_error",
+                    Some(status),
+                    attempt_started.elapsed().as_millis() as u64,
+                    Some(format!("上游返回 HTTP {status}（客户端请求错误，未触发熔断）")),
+                );
             }
             match buffered_response(response)
                 .and_then(|response| bridge_buffered(response, route, &prepared))
@@ -2009,6 +2162,7 @@ fn handle_request(mut request: Request, shared: &Arc<Shared>) {
                         status,
                         attempted_model.as_deref(),
                         uses_default_model,
+                        attempt_started.elapsed().as_millis() as u64,
                     );
                     respond_buffered(request, response);
                     return;
@@ -2022,6 +2176,7 @@ fn handle_request(mut request: Request, shared: &Arc<Shared>) {
                         &mut permit,
                         Some(status),
                         "供应商 SSE 返回无法转换为完整 JSON",
+                        attempt_started.elapsed().as_millis() as u64,
                     );
                     continue;
                 }
@@ -2077,6 +2232,7 @@ fn handle_request(mut request: Request, shared: &Arc<Shared>) {
                         &mut permit,
                         Some(status),
                         "供应商首包读取失败或超时",
+                        attempt_started.elapsed().as_millis() as u64,
                     );
                     if official {
                         break;
@@ -2092,6 +2248,7 @@ fn handle_request(mut request: Request, shared: &Arc<Shared>) {
                         &mut permit,
                         Some(status),
                         "供应商首包读取或协议转换失败",
+                        attempt_started.elapsed().as_millis() as u64,
                     );
                     if official {
                         break;
@@ -2108,6 +2265,7 @@ fn handle_request(mut request: Request, shared: &Arc<Shared>) {
                 status,
                 attempted_model.as_deref(),
                 uses_default_model,
+                attempt_started.elapsed().as_millis() as u64,
             );
             match stream_response(request, status, headers, &first[..count], reader) {
                 // A client cancellation is neutral unless an upstream failure
@@ -2128,6 +2286,7 @@ fn handle_request(mut request: Request, shared: &Arc<Shared>) {
                         &mut permit,
                         Some(status),
                         "响应中断或超过静默时间，请重试本次请求",
+                        attempt_started.elapsed().as_millis() as u64,
                     );
                     fail_request(shared);
                     // Our own selection notice may already have advanced the
@@ -2163,6 +2322,7 @@ fn handle_request(mut request: Request, shared: &Arc<Shared>) {
                     status,
                     attempted_model.as_deref(),
                     uses_default_model,
+                    attempt_started.elapsed().as_millis() as u64,
                 );
                 respond_buffered(request, response);
                 return;
@@ -2178,6 +2338,7 @@ fn handle_request(mut request: Request, shared: &Arc<Shared>) {
                     &mut permit,
                     Some(status),
                     "供应商完整响应读取失败或超时",
+                    attempt_started.elapsed().as_millis() as u64,
                 );
                 if official {
                     break;
@@ -2447,6 +2608,7 @@ mod tests {
             models: HashSet::from([MODEL.to_string()]),
             official: None,
             protocol: UpstreamApi::Responses,
+            proxy: crate::network_proxy::EffectiveProxy::System,
         }
     }
 
@@ -2795,6 +2957,50 @@ mod tests {
         assert_eq!(snapshot.providers[0].state, "open");
         assert_eq!(snapshot.providers[1].state, "closed");
         assert!(!serde_json::to_string(&snapshot).unwrap().contains("secret"));
+    }
+
+    #[test]
+    fn failover_restores_native_client_user_agent_when_backup_has_no_override() {
+        let first = Upstream::json(503, r#"{"error":{"message":"unavailable"}}"#);
+        let second = Upstream::json(200, r#"{"id":"resp_native_ua"}"#);
+        let mut primary = route("primary", &first, "primary-secret");
+        primary.headers = vec![
+            (
+                "User-Agent".into(),
+                "claude-cli/2.1.161 (external, cli)".into(),
+            ),
+            ("x-provider-tag".into(), "primary-override".into()),
+        ];
+        let mut backup = route("backup", &second, "backup-secret");
+        backup.headers = vec![("x-provider-tag".into(), "backup-native".into())];
+        let proxy = start(vec![primary, backup]);
+        let response = any_status(
+            client()
+                .post(format!("http://127.0.0.1:{}/v1/responses", proxy.port()))
+                .header("Authorization", format!("Bearer {TOKEN}"))
+                .header("Content-Type", "application/json")
+                .header("User-Agent", "codex_cli_rs/0.162.0")
+                .body(payload())
+                .send(),
+        );
+        assert_eq!(response.status(), 200);
+        let first_call = &first.observed()[0];
+        let second_call = &second.observed()[0];
+        assert_eq!(
+            first_call.headers.get("user-agent").map(String::as_str),
+            Some("claude-cli/2.1.161 (external, cli)")
+        );
+        assert_eq!(
+            second_call.headers.get("user-agent").map(String::as_str),
+            Some("codex_cli_rs/0.162.0")
+        );
+        assert_eq!(
+            second_call
+                .headers
+                .get("x-provider-tag")
+                .map(String::as_str),
+            Some("backup-native")
+        );
     }
 
     #[test]
@@ -3890,5 +4096,27 @@ mod tests {
         assert!(response.into_string().unwrap().contains("resp_ok"));
         assert!(incompatible.observed().is_empty());
         assert_eq!(backup.observed().len(), 1);
+    }
+
+    #[test]
+    fn recent_events_preserve_primary_failure_reason_after_backup_succeeds() {
+        let primary = Upstream::json(503, r#"{"error":{"message":"overloaded"}}"#);
+        let backup = Upstream::json(200, r#"{"id":"resp_backup","status":"completed"}"#);
+        let proxy = start(vec![
+            route("primary", &primary, "k1"),
+            route("backup", &backup, "k2"),
+        ]);
+        let response = request(&proxy, &payload());
+        assert_eq!(response.status(), 200);
+        let snapshot = proxy.snapshot();
+        assert_eq!(snapshot.failover_count, 1);
+        assert!(snapshot.recent_events.len() >= 2);
+        // Newest first: backup failover event, then primary error event with HTTP 503.
+        assert_eq!(snapshot.recent_events[0].provider_id, "backup");
+        assert_eq!(snapshot.recent_events[0].outcome, "failover");
+        assert_eq!(snapshot.recent_events[0].status, Some(200));
+        assert_eq!(snapshot.recent_events[1].provider_id, "primary");
+        assert_eq!(snapshot.recent_events[1].outcome, "error");
+        assert_eq!(snapshot.recent_events[1].status, Some(503));
     }
 }
