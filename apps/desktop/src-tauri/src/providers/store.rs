@@ -1295,7 +1295,9 @@ fn duplicate_provider_on_connection(
                 detected.id = original.id.clone();
                 detected.model_mappings = original.model_mappings.clone();
                 detected.upstream_api = original.upstream_api.clone();
-                if detected.api_key.is_none() {
+                if detected.api_key.is_none()
+                    && !super::live::saved_provider_declares_own_auth(&detected)
+                {
                     detected.api_key = original.api_key.clone();
                 }
             }
@@ -1388,7 +1390,7 @@ pub(crate) fn save_detected_provider_with_rollback_inner(
                 live.model_mappings = saved.model_mappings.clone();
                 live.upstream_api = saved.upstream_api.clone();
             }
-            if live.api_key.is_none() {
+            if live.api_key.is_none() && !super::live::saved_provider_declares_own_auth(&live) {
                 live.api_key = saved
                     .iter()
                     .find(|provider| &provider.id == saved_id)
