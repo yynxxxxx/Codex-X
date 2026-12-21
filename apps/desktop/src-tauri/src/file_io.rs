@@ -4,7 +4,7 @@ use serde_json::Value;
 use std::fs;
 use std::fs::OpenOptions;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use toml_edit::DocumentMut;
 
 pub(crate) fn io_err(path: &Path, source: std::io::Error) -> CodexxError {
@@ -182,6 +182,43 @@ fn create_atomic_temp(path: &Path, tmp: &Path, private: bool) -> Result<fs::File
     options.open(tmp).map_err(|error| io_err(tmp, error))
 }
 
+/// Resolve a final-component file symlink to the file it points at.
+///
+/// Directory symlinks are already written through, but a plain
+/// temp-file-plus-rename over `config.toml`/`auth.json` would silently
+/// replace a file symlink (the usual dotfiles/stow setup) with a regular
+/// file, detaching the externally managed original. Writing to the link
+/// target preserves the link; a broken link creates its target, matching
+/// ordinary write-through behaviour.
+pub(crate) fn resolve_file_link(path: &Path) -> Result<PathBuf> {
+    let mut current = path.to_path_buf();
+    for _ in 0..40 {
+        let metadata = match fs::symlink_metadata(&current) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(current);
+            }
+            Err(error) => return Err(io_err(&current, error)),
+        };
+        if !metadata.file_type().is_symlink() {
+            return Ok(current);
+        }
+        let target = fs::read_link(&current).map_err(|e| io_err(&current, e))?;
+        current = if target.is_absolute() {
+            target
+        } else {
+            match current.parent() {
+                Some(parent) => parent.join(target),
+                None => target,
+            }
+        };
+    }
+    Err(CodexxError::Config(format!(
+        "文件链接层级过深或存在循环：{}",
+        path.display()
+    )))
+}
+
 fn atomic_write_with_privacy_and_check<F>(
     path: &Path,
     bytes: &[u8],
@@ -196,7 +233,17 @@ where
     if let Some(parent) = path.parent() {
         ensure_directory(parent)?;
     }
-    let tmp = path.with_extension(format!(
+    // Rename over the link target, never over the link itself. The temp
+    // file lives beside the target so the rename stays on one filesystem;
+    // `create_atomic_temp` still sees the original path so a linked
+    // config.toml/auth.json keeps its owner-only mode.
+    let destination = resolve_file_link(path)?;
+    if let Some(parent) = destination.parent() {
+        if !parent.as_os_str().is_empty() {
+            ensure_directory(parent)?;
+        }
+    }
+    let tmp = destination.with_extension(format!(
         "tmp.{}.{}.{}",
         std::process::id(),
         Local::now().timestamp_nanos_opt().unwrap_or_default(),
@@ -208,7 +255,7 @@ where
         file.sync_all().map_err(|e| io_err(&tmp, e))?;
         drop(file);
         pre_commit()?;
-        fs::rename(&tmp, path).map_err(|e| io_err(path, e))
+        fs::rename(&tmp, &destination).map_err(|e| io_err(path, e))
     })();
     if result.is_err() {
         let _ = fs::remove_file(&tmp);
@@ -451,6 +498,53 @@ mod tests {
         assert!(error.to_string().contains("链接已失效"));
         fs::remove_dir(&link).expect("remove directory symlink");
         fs::remove_dir_all(root).expect("remove test directory");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_preserves_a_file_symlink_and_updates_its_target() {
+        use std::os::unix::fs::symlink;
+
+        let root = temp_dir("atomic-write-file-symlink");
+        let managed = root.join("dotfiles");
+        fs::create_dir_all(&managed).expect("create managed directory");
+        let target = managed.join("managed.toml");
+        fs::write(&target, b"old").expect("write managed target");
+        let link = root.join("config.toml");
+        symlink(&target, &link).expect("create config symlink");
+
+        atomic_write(&link, b"new config").expect("write through file symlink");
+
+        assert!(
+            fs::symlink_metadata(&link)
+                .expect("link metadata")
+                .file_type()
+                .is_symlink(),
+            "config.toml must remain a symlink"
+        );
+        assert_eq!(fs::read(&target).expect("read target"), b"new config");
+        assert_eq!(fs::read(&link).expect("read through link"), b"new config");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_creates_the_target_of_a_broken_file_symlink() {
+        use std::os::unix::fs::symlink;
+
+        let root = temp_dir("atomic-write-broken-symlink");
+        let target = root.join("managed.toml");
+        let link = root.join("config.toml");
+        symlink("managed.toml", &link).expect("create broken relative symlink");
+
+        atomic_write(&link, b"created").expect("write through broken symlink");
+
+        assert!(fs::symlink_metadata(&link)
+            .expect("link metadata")
+            .file_type()
+            .is_symlink());
+        assert_eq!(fs::read(&target).expect("read created target"), b"created");
+        let _ = fs::remove_dir_all(root);
     }
 
     #[cfg(target_os = "windows")]

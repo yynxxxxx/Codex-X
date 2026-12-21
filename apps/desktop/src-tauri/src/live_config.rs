@@ -1,5 +1,5 @@
 use crate::error::{CodexxError, Result};
-use crate::file_io::{atomic_write_checked, ensure_directory, io_err};
+use crate::file_io::{atomic_write_checked, ensure_directory, io_err, resolve_file_link};
 use std::fs;
 use std::io::Write;
 use std::path::Path;
@@ -78,7 +78,11 @@ pub(crate) fn atomic_write_if_unchanged(
 
 pub(crate) fn remove_file_if_unchanged(path: &Path, expected: Option<&[u8]>) -> Result<()> {
     ensure_file_snapshot_unchanged(path, expected)?;
-    match fs::remove_file(path) {
+    // Remove the link target, not the link itself, mirroring atomic_write:
+    // deleting a linked auth.json must remove the credential it points at
+    // without silently detaching the externally managed file.
+    let destination = resolve_file_link(path)?;
+    match fs::remove_file(&destination) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(io_err(path, error)),
