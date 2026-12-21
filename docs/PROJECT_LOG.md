@@ -8,7 +8,16 @@
 
 日志不得包含 Token、认证文件内容、用户数据或仅适用于某台电脑的隐私路径。
 
-## 2026-12-14：新一代 AI 工作台功能全面升级（未发布工作区）
+## 2026-12-22：v0.3.37 正式发布与 PR #84/#85 整合验证
+
+- 合并 PR `#84`（`4115600`，声明式认证供应商不继承旧 `auth.json` 密钥）与 PR `#85`（`6ff9d63`，前后端 14 个协议别名对齐并保留未知协议名）；以更完整的 User-Agent 策略框架落地 Issue `#82`（替代 PR `#83`），并对 PR `#86` 提出 P1/P2 修改意见。
+- **验证与正式发布结果**：
+  - 本地 macOS arm64 全量锁版本验证通过：`cargo clippy --all-targets --locked` 零新告警；`cargo test --release --lib --locked -- --test-threads=1` **871 passed / 0 failed / 2 ignored**；`typecheck`、`vite build`、Python 脚本测试（27/27）及前端关键单测全部通过。
+  - [三平台 CI 50844844812](https://github.com/yynxxxxx/Codex-X/actions/runs/50844844812) 全部通过（Frontend & Scripts、Windows Checks、Linux x64、macOS arm64）。
+  - [v0.3.37 正式发布](https://github.com/yynxxxxx/Codex-X/releases/tag/v0.3.37)及[四平台 Release 流水线 50846948532](https://github.com/yynxxxxx/Codex-X/actions/runs/50846948532) 首次运行全部通过并公开发布：Linux x64、macOS Apple Silicon 与 macOS Intel（双架构均通过 Apple 签名、公证、staple 与 DMG 校验）、Windows x64（含原生全量测试、MSI 清洁/重复安装、历史 MSI 升级、应用启动及配置保留冒烟检查与便携包），以及发布后公开资产核对。
+  - 公开资产共 10 项（无 EXE 安装包），公开 `latest.json` 版本为 `0.3.37`，11 个平台键完整，所有三个 Windows 键统一指向 `Codex-X-0.3.37-windows-x64.msi`（`9,818,112` 字节，SHA256 `f46de53ea17609d583922fdd8966a57bf50f0138db9a15ee62faad9d2c9fa942`）。Windows 真实用户的 Smart App Control 策略仍受未配置 Windows 发布者签名限制，已在发布说明如实注明。
+
+## 2026-12-14：新一代 AI 工作台功能全面升级（已并入 v0.3.37）
 
 - **数据库 v11 迁移与全链路出口代理（Issue #48）**：
   - `app_db.rs` 将 schema 升级至 v11，新增 `app_settings`、`provider_proxy_overrides`、`project_workspaces` 三张表，并为 `managed_skills` 补充 `repo_owner`、`repo_name`、`repo_branch`、`subpath` 远程来源列。
