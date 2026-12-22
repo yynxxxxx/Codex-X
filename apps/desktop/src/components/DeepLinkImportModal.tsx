@@ -170,6 +170,19 @@ export function DeepLinkImportModal({
                 <input value={parsed.upstreamApi || "responses"} readOnly />
               </label>
             </div>
+            {parsed.proxyMode && parsed.proxyMode !== "inherit" && (
+              <label>
+                {tr("代理（链接指定，保存后生效）", "Proxy (set by this link)")}
+                <input
+                  value={
+                    parsed.proxyMode === "custom"
+                      ? parsed.proxyUrl ?? ""
+                      : tr("直连（不使用代理）", "Direct (no proxy)")
+                  }
+                  readOnly
+                />
+              </label>
+            )}
             <label>
               {tr("API Key（链接未携带时可留空或在此填入）", "API Key (optional)")}
               <input
