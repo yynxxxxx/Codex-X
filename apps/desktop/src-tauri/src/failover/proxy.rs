@@ -510,11 +510,11 @@ fn reject_self_routes(routes: &[ProxyRoute], address: IpAddr, port: u16) -> Resu
         if reqwest::Url::parse(&route.base_url).is_ok_and(|url| {
             url.port_or_known_default() == Some(port)
                 && url.host_str().is_some_and(|host| {
-                    host.eq_ignore_ascii_case("localhost")
+                    crate::network_proxy::is_loopback_host(host)
                         || host
                             .trim_matches(['[', ']'])
                             .parse::<IpAddr>()
-                            .is_ok_and(|ip| ip.is_loopback() || ip == address)
+                            .is_ok_and(|ip| ip == address)
                 })
         }) {
             return Err(CodexxError::Config("供应商不能指向自动切换服务自身".into()));
@@ -1395,16 +1395,7 @@ fn request_upstream(
     }
     let url = upstream_url_with_model(&effective, data, Some(model))
         .ok_or("上游地址或模型名称无效")?;
-    let is_loopback = reqwest::Url::parse(&url)
-        .ok()
-        .and_then(|url| url.host_str().map(str::to_owned))
-        .is_some_and(|host| {
-            host == "localhost"
-                || host
-                    .trim_matches(['[', ']'])
-                    .parse::<IpAddr>()
-                    .is_ok_and(|ip| ip.is_loopback())
-        });
+    let is_loopback = crate::network_proxy::is_loopback_target(&url);
     let client = client_for_route(shared, route, is_loopback)?;
     let mut headers = reqwest::header::HeaderMap::new();
     for (name, value) in data.client_headers.iter().chain(route.headers.iter()) {

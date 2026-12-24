@@ -94,6 +94,21 @@ pub(crate) fn validate_proxy_url(raw: &str) -> Result<String> {
     if parsed.host_str().is_none() {
         return Err(CodexxError::Config("代理地址缺少主机名".to_string()));
     }
+    if parsed.port() == Some(0) {
+        return Err(CodexxError::Config(
+            "代理端口不能为 0，请填写代理服务实际监听的端口".to_string(),
+        ));
+    }
+    // A proxy endpoint is an authority only. A non-root path, query or
+    // fragment would be silently ignored by the proxy client, so reject it
+    // here instead of letting every request fail later. The bare root path
+    // stays valid so previously saved configs with a trailing slash load.
+    if !matches!(parsed.path(), "" | "/") || parsed.query().is_some() || parsed.fragment().is_some()
+    {
+        return Err(CodexxError::Config(
+            "代理地址只能包含协议、主机和端口，不能包含路径、查询或片段".to_string(),
+        ));
+    }
     // Verify reqwest accepts the proxy URI as well.
     reqwest::Proxy::all(trimmed).map_err(|_| {
         CodexxError::Config("代理地址无法解析，请检查协议、主机和端口".to_string())
@@ -101,17 +116,32 @@ pub(crate) fn validate_proxy_url(raw: &str) -> Result<String> {
     Ok(trimmed.to_string())
 }
 
+/// Whether a URL host denotes this machine. Covers the `localhost` name
+/// (including a trailing root dot and `*.localhost`, which resolvers treat
+/// as loopback) plus loopback and unspecified IP literals: connecting to
+/// `0.0.0.0`/`::` reaches the local host, so those must count as local for
+/// both proxy bypass and self-route rejection.
+pub(crate) fn is_loopback_host(host: &str) -> bool {
+    let host = host.trim_matches(['[', ']']);
+    let name = host.strip_suffix('.').unwrap_or(host);
+    if name.eq_ignore_ascii_case("localhost")
+        || name
+            .len()
+            .checked_sub(".localhost".len())
+            .and_then(|at| name.get(at..))
+            .is_some_and(|suffix| suffix.eq_ignore_ascii_case(".localhost"))
+    {
+        return true;
+    }
+    host.parse::<IpAddr>()
+        .is_ok_and(|ip| ip.is_loopback() || ip.is_unspecified())
+}
+
 pub(crate) fn is_loopback_target(url: &str) -> bool {
     reqwest::Url::parse(url)
         .ok()
         .and_then(|parsed| parsed.host_str().map(str::to_owned))
-        .is_some_and(|host| {
-            host.eq_ignore_ascii_case("localhost")
-                || host
-                    .trim_matches(['[', ']'])
-                    .parse::<IpAddr>()
-                    .is_ok_and(|ip| ip.is_loopback())
-        })
+        .is_some_and(|host| is_loopback_host(&host))
 }
 
 pub(crate) fn load_app_setting_json(conn: &Connection, key: &str) -> Result<Option<String>> {
@@ -523,6 +553,49 @@ mod tests {
         assert!(validate_proxy_url("ftp://127.0.0.1:21").is_err());
         assert!(validate_proxy_url("http://127.0.0.1:7890\nX-Inject: 1").is_err());
         assert!(validate_proxy_url("http://127.0.0.1:7890 extra").is_err());
+    }
+
+    #[test]
+    fn validate_proxy_url_rejects_unusable_port_path_query_and_fragment() {
+        // A proxy endpoint is an authority only: port 0 can never be dialed,
+        // and a path/query/fragment is silently ignored by the proxy client,
+        // so accepting them only defers the failure to every request.
+        assert!(validate_proxy_url("http://127.0.0.1:0").is_err());
+        assert!(validate_proxy_url("socks5://127.0.0.1:0").is_err());
+        assert!(validate_proxy_url("http://127.0.0.1:7890/proxy").is_err());
+        assert!(validate_proxy_url("http://127.0.0.1:7890/?token=1").is_err());
+        assert!(validate_proxy_url("http://127.0.0.1:7890/#frag").is_err());
+        // The bare root path stays valid so previously saved configs that
+        // carry a trailing slash keep loading.
+        assert_eq!(
+            validate_proxy_url("http://127.0.0.1:7890/").unwrap(),
+            "http://127.0.0.1:7890/"
+        );
+    }
+
+    #[test]
+    fn loopback_target_recognizes_localhost_forms_and_unspecified_addresses() {
+        for url in [
+            "http://localhost:15721/v1",
+            "http://localhost.:15721/v1",
+            "http://api.localhost:15721/v1",
+            "http://127.0.0.1:15721/v1",
+            "http://[::1]:15721/v1",
+            // Connecting to the unspecified address reaches the local host,
+            // so it must bypass the proxy and count as a self-route too.
+            "http://0.0.0.0:15721/v1",
+            "http://[::]:15721/v1",
+        ] {
+            assert!(is_loopback_target(url), "{url}");
+        }
+        for url in [
+            "https://api.openai.com/v1",
+            "http://localhost.example.com:15721/v1",
+            "http://notlocalhost:15721/v1",
+            "http://192.168.1.10:15721/v1",
+        ] {
+            assert!(!is_loopback_target(url), "{url}");
+        }
     }
 
     #[test]
