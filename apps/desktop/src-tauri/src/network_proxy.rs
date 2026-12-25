@@ -116,6 +116,27 @@ pub(crate) fn validate_proxy_url(raw: &str) -> Result<String> {
     Ok(trimmed.to_string())
 }
 
+/// Migrate a previously saved proxy URL to what the proxy client actually
+/// used. Older validation accepted a path/query/fragment and the client
+/// ignored it, so such a saved URL can be a working configuration;
+/// rejecting it on load would silently switch the selected Custom routing
+/// to System (global) or inherited (provider override). Strip the ignored
+/// suffix, keep the authority (including userinfo) unchanged, and let the
+/// strict validator judge the result. New input still goes through
+/// `validate_proxy_url` and is rejected with an explanation. A saved URL
+/// with no usable authority (e.g. port 0, which was never dialable)
+/// returns None and keeps the existing fallback.
+pub(crate) fn normalize_saved_proxy_url(raw: &str) -> Option<String> {
+    if let Ok(valid) = validate_proxy_url(raw) {
+        return Some(valid);
+    }
+    let mut parsed = reqwest::Url::parse(raw.trim()).ok()?;
+    parsed.set_path("");
+    parsed.set_query(None);
+    parsed.set_fragment(None);
+    validate_proxy_url(parsed.as_str().trim_end_matches('/')).ok()
+}
+
 /// Whether a URL host denotes this machine. Covers the `localhost` name
 /// (including a trailing root dot and `*.localhost`, which resolvers treat
 /// as loopback) plus loopback and unspecified IP literals: connecting to
@@ -176,7 +197,7 @@ pub(crate) fn load_global_proxy_on_connection(conn: &Connection) -> Result<Globa
         let valid = parsed
             .url
             .as_deref()
-            .and_then(|u| validate_proxy_url(u).ok());
+            .and_then(normalize_saved_proxy_url);
         if let Some(url) = valid {
             return Ok(GlobalProxyConfig {
                 mode: GlobalProxyMode::Custom,
@@ -187,7 +208,12 @@ pub(crate) fn load_global_proxy_on_connection(conn: &Connection) -> Result<Globa
     }
     Ok(GlobalProxyConfig {
         mode: parsed.mode,
-        url: parsed.url.filter(|u| !u.trim().is_empty()),
+        // Keep a preserved URL loadable after the stricter validation too,
+        // so toggling back to Custom does not fail on the ignored suffix.
+        url: parsed
+            .url
+            .filter(|u| !u.trim().is_empty())
+            .map(|u| normalize_saved_proxy_url(&u).unwrap_or(u)),
     })
 }
 
@@ -224,6 +250,10 @@ pub(crate) fn load_provider_proxy_override_on_connection(
         "custom" => ProviderProxyMode::Custom,
         _ => ProviderProxyMode::Inherit,
     };
+    let url = match mode {
+        ProviderProxyMode::Custom => url.and_then(|u| normalize_saved_proxy_url(&u)),
+        _ => url,
+    };
     Ok(Some(ProviderProxyOverride {
         provider_id: id,
         mode,
@@ -253,6 +283,10 @@ pub(crate) fn list_provider_proxy_overrides_on_connection(
             "direct" => ProviderProxyMode::Direct,
             "custom" => ProviderProxyMode::Custom,
             _ => ProviderProxyMode::Inherit,
+        };
+        let url = match mode {
+            ProviderProxyMode::Custom => url.and_then(|u| normalize_saved_proxy_url(&u)),
+            _ => url,
         };
         if mode != ProviderProxyMode::Inherit {
             out.insert(
@@ -391,7 +425,7 @@ pub(crate) fn effective_proxy_for_provider(provider_id: Option<&str>) -> Effecti
             match ov.mode {
                 ProviderProxyMode::Direct => return EffectiveProxy::Direct,
                 ProviderProxyMode::Custom => {
-                    if let Some(url) = ov.url.as_deref().and_then(|u| validate_proxy_url(u).ok()) {
+                    if let Some(url) = ov.url.as_deref().and_then(normalize_saved_proxy_url) {
                         return EffectiveProxy::Custom(url);
                     }
                 }
@@ -644,5 +678,44 @@ mod tests {
 
         // Reset global proxy back to system default so other tests are unaffected.
         save_global_proxy_settings_inner(GlobalProxyMode::System, None).expect("restore system");
+    }
+
+    #[test]
+    fn saved_proxy_urls_with_ignored_suffixes_keep_custom_routing() {
+        // Before the stricter validation, these URLs were accepted and the
+        // proxy client ignored the suffix, so they can be working saved
+        // configs. Loading must migrate them to the same authority instead
+        // of silently falling back to System / inherited routing, while
+        // validate_proxy_url keeps rejecting them as new input (above).
+        assert_eq!(
+            normalize_saved_proxy_url("http://127.0.0.1:7890/proxy").as_deref(),
+            Some("http://127.0.0.1:7890")
+        );
+        assert_eq!(
+            normalize_saved_proxy_url("http://user:pass@127.0.0.1:7890/#label").as_deref(),
+            Some("http://user:pass@127.0.0.1:7890")
+        );
+        assert_eq!(
+            normalize_saved_proxy_url("socks5h://127.0.0.1:1080/?x=1").as_deref(),
+            Some("socks5h://127.0.0.1:1080")
+        );
+        // Nothing to migrate to: port 0 was never dialable.
+        assert_eq!(normalize_saved_proxy_url("http://127.0.0.1:0/proxy"), None);
+        assert_eq!(normalize_saved_proxy_url("ftp://127.0.0.1:21/proxy"), None);
+
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE app_settings (key TEXT PRIMARY KEY, value_json TEXT, updated_at TEXT);",
+        )
+        .unwrap();
+        save_app_setting_json(
+            &conn,
+            GLOBAL_PROXY_KEY,
+            r#"{"mode":"custom","url":"http://127.0.0.1:7890/proxy"}"#,
+        )
+        .unwrap();
+        let loaded = load_global_proxy_on_connection(&conn).unwrap();
+        assert_eq!(loaded.mode, GlobalProxyMode::Custom);
+        assert_eq!(loaded.url.as_deref(), Some("http://127.0.0.1:7890"));
     }
 }
