@@ -41,7 +41,8 @@
 
 ## ❤️ 赞助鸣谢
 
-> [成为 Codex-X 的赞助商](https://codex-x.site/community#sponsor)
+> **赞助与商务合作**：查看 [赞助与合作说明](https://codex-x.site/community#sponsor) 或发邮件至 [`sponsor@codex-x.site`](mailto:sponsor@codex-x.site)
+> <sub>仅限赞助与商务合作，软件使用问题请提交 <a href="https://github.com/yynxxxxx/Codex-X/issues">GitHub Issue</a> 或加入下方交流群。</sub>
 
 <table>
   <tr>

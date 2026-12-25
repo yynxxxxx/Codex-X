@@ -41,7 +41,8 @@
 
 ## ❤️ Sponsors
 
-> [Become a Codex-X sponsor](https://codex-x.site/community#sponsor)
+> **Sponsorship & Business Inquiries**: See [Sponsorship & Cooperation](https://codex-x.site/community#sponsor) or email [`sponsor@codex-x.site`](mailto:sponsor@codex-x.site)
+> <sub>For sponsorship and business inquiries only. For usage questions or bug reports, please open a <a href="https://github.com/yynxxxxx/Codex-X/issues">GitHub Issue</a> or join the community group.</sub>
 
 <table>
   <tr>
