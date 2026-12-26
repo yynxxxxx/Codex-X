@@ -175,6 +175,46 @@ fn prompt_display_meta(filename: &str) -> (String, String, String) {
             "把零散材料整理为提纲清晰、论证连贯的完整初稿",
             "写作辅助",
         )),
+        "software-development-architecture-plan.md" => Some((
+            "架构设计与实施计划",
+            "先摸清现状与约束，完成方案权衡并产出可执行计划",
+            "软件开发",
+        )),
+        "software-development-refactoring.md" => Some((
+            "行为不变的安全重构",
+            "结构与行为变更严格分离，控制修改面与回滚风险",
+            "软件开发",
+        )),
+        "software-development-test-tdd.md" => Some((
+            "测试先行与行为契约",
+            "先验证失败、再实现通过、最后收敛清理的闭环",
+            "软件开发",
+        )),
+        "software-development-token-saver.md" => Some((
+            "省 Token 高效协作",
+            "压缩无效上下文与冗余往返，不跳过关键核对与验证",
+            "软件开发",
+        )),
+        "writing-bilingual-translate.md" => Some((
+            "中英双向翻译",
+            "忠实原意、术语一致、表达地道且格式无损",
+            "写作辅助",
+        )),
+        "writing-de-ai-polish.md" => Some((
+            "去 AI 味自然润色",
+            "清除套话与翻译腔，还原克制、具体的人类表达",
+            "写作辅助",
+        )),
+        "writing-product-copy.md" => Some((
+            "产品文案与提案",
+            "围绕读者问题、核心价值与可信证据组织表达",
+            "写作辅助",
+        )),
+        "writing-release-notes.md" => Some((
+            "更新日志与发布说明",
+            "把实际交付的改动提炼为用户可核实的可见变化",
+            "写作辅助",
+        )),
         _ => None,
     };
     if let Some((title, subtitle, badge)) = curated {
@@ -1176,6 +1216,28 @@ mod tests {
             prompt_display_meta("writing-technical-docs.md").2,
             "写作辅助"
         );
+        // Every curated template in examples/ gets a user-facing title and
+        // category badge, not the raw filename and the generic remote badge.
+        for filename in [
+            "software-development-architecture-plan.md",
+            "software-development-refactoring.md",
+            "software-development-test-tdd.md",
+            "software-development-token-saver.md",
+        ] {
+            let (title, _, badge) = prompt_display_meta(filename);
+            assert_ne!(title, filename, "{filename} has no curated title");
+            assert_eq!(badge, "软件开发", "{filename}");
+        }
+        for filename in [
+            "writing-bilingual-translate.md",
+            "writing-de-ai-polish.md",
+            "writing-product-copy.md",
+            "writing-release-notes.md",
+        ] {
+            let (title, _, badge) = prompt_display_meta(filename);
+            assert_ne!(title, filename, "{filename} has no curated title");
+            assert_eq!(badge, "写作辅助", "{filename}");
+        }
     }
 
     #[test]

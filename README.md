@@ -220,7 +220,7 @@
 > [!TIP]
 > **安装后就能用，联网后自动补齐，也能维护自己的提示词库。**
 >
-> 安装包离线自带 5 套模板；软件启动后会从 GitHub `examples/` 同步另外 6 套软件开发与写作辅助模板，以及后续更新。同步成功的在线版本会缓存到本地，临时离线仍可继续使用。你也可以导入自己的 `.md`、新增分类、编辑说明，并像切换插件一样启用或禁用任意提示词。
+> 安装包离线自带 5 套模板；软件启动后会从 GitHub `examples/` 同步另外 14 套软件开发与写作辅助模板，以及后续更新。同步成功的在线版本会缓存到本地，临时离线仍可继续使用。你也可以导入自己的 `.md`、新增分类、编辑说明，并像切换插件一样启用或禁用任意提示词。
 
 Codex-X 现在不只是“几套内置 Prompt”的启动器，而是一个可视化提示词注入与管理工具：
 
@@ -265,6 +265,46 @@ Codex-X 现在不只是“几套内置 Prompt”的启动器，而是一个可�
   <tr>
     <td><a href="examples/writing-structured-draft.md"><code>writing-structured-draft.md</code></a></td>
     <td align="left">将零散材料组织成报告、方案、复盘或文章初稿</td>
+    <td align="center">GitHub 在线同步</td>
+  </tr>
+  <tr>
+    <td><a href="examples/software-development-architecture-plan.md"><code>software-development-architecture-plan.md</code></a></td>
+    <td align="left">新功能设计、跨模块改动与技术选型先做方案权衡和实施计划</td>
+    <td align="center">GitHub 在线同步</td>
+  </tr>
+  <tr>
+    <td><a href="examples/software-development-refactoring.md"><code>software-development-refactoring.md</code></a></td>
+    <td align="left">在外部行为不变的前提下改善结构、降低耦合与回滚风险</td>
+    <td align="center">GitHub 在线同步</td>
+  </tr>
+  <tr>
+    <td><a href="examples/software-development-test-tdd.md"><code>software-development-test-tdd.md</code></a></td>
+    <td align="left">用自动化测试先定义行为契约，先红后绿再收敛清理</td>
+    <td align="center">GitHub 在线同步</td>
+  </tr>
+  <tr>
+    <td><a href="examples/software-development-token-saver.md"><code>software-development-token-saver.md</code></a></td>
+    <td align="left">压缩无效上下文和冗余往返，不跳过关键核对与真实验证</td>
+    <td align="center">GitHub 在线同步</td>
+  </tr>
+  <tr>
+    <td><a href="examples/writing-bilingual-translate.md"><code>writing-bilingual-translate.md</code></a></td>
+    <td align="left">中英技术文档、界面文案与商务沟通互译，术语一致、格式无损</td>
+    <td align="center">GitHub 在线同步</td>
+  </tr>
+  <tr>
+    <td><a href="examples/writing-de-ai-polish.md"><code>writing-de-ai-polish.md</code></a></td>
+    <td align="left">清除模板化套话与翻译腔，还原自然、具体的人类表达</td>
+    <td align="center">GitHub 在线同步</td>
+  </tr>
+  <tr>
+    <td><a href="examples/writing-product-copy.md"><code>writing-product-copy.md</code></a></td>
+    <td align="left">产品介绍、功能推广与客户提案围绕读者问题和可信证据</td>
+    <td align="center">GitHub 在线同步</td>
+  </tr>
+  <tr>
+    <td><a href="examples/writing-release-notes.md"><code>writing-release-notes.md</code></a></td>
+    <td align="left">把实际交付的改动写成用户可核实的更新日志与发布说明</td>
     <td align="center">GitHub 在线同步</td>
   </tr>
 </table>
