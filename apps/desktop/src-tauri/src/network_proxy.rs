@@ -94,6 +94,21 @@ pub(crate) fn validate_proxy_url(raw: &str) -> Result<String> {
     if parsed.host_str().is_none() {
         return Err(CodexxError::Config("代理地址缺少主机名".to_string()));
     }
+    if parsed.port() == Some(0) {
+        return Err(CodexxError::Config(
+            "代理端口不能为 0，请填写代理服务实际监听的端口".to_string(),
+        ));
+    }
+    // A proxy endpoint is an authority only. A non-root path, query or
+    // fragment would be silently ignored by the proxy client, so reject it
+    // here instead of letting every request fail later. The bare root path
+    // stays valid so previously saved configs with a trailing slash load.
+    if !matches!(parsed.path(), "" | "/") || parsed.query().is_some() || parsed.fragment().is_some()
+    {
+        return Err(CodexxError::Config(
+            "代理地址只能包含协议、主机和端口，不能包含路径、查询或片段".to_string(),
+        ));
+    }
     // Verify reqwest accepts the proxy URI as well.
     reqwest::Proxy::all(trimmed).map_err(|_| {
         CodexxError::Config("代理地址无法解析，请检查协议、主机和端口".to_string())
@@ -101,17 +116,53 @@ pub(crate) fn validate_proxy_url(raw: &str) -> Result<String> {
     Ok(trimmed.to_string())
 }
 
+/// Migrate a previously saved proxy URL to what the proxy client actually
+/// used. Older validation accepted a path/query/fragment and the client
+/// ignored it, so such a saved URL can be a working configuration;
+/// rejecting it on load would silently switch the selected Custom routing
+/// to System (global) or inherited (provider override). Strip the ignored
+/// suffix, keep the authority (including userinfo) unchanged, and let the
+/// strict validator judge the result. New input still goes through
+/// `validate_proxy_url` and is rejected with an explanation. A saved URL
+/// with no usable authority (e.g. port 0, which was never dialable)
+/// returns None and keeps the existing fallback.
+pub(crate) fn normalize_saved_proxy_url(raw: &str) -> Option<String> {
+    if let Ok(valid) = validate_proxy_url(raw) {
+        return Some(valid);
+    }
+    let mut parsed = reqwest::Url::parse(raw.trim()).ok()?;
+    parsed.set_path("");
+    parsed.set_query(None);
+    parsed.set_fragment(None);
+    validate_proxy_url(parsed.as_str().trim_end_matches('/')).ok()
+}
+
+/// Whether a URL host denotes this machine. Covers the `localhost` name
+/// (including a trailing root dot and `*.localhost`, which resolvers treat
+/// as loopback) plus loopback and unspecified IP literals: connecting to
+/// `0.0.0.0`/`::` reaches the local host, so those must count as local for
+/// both proxy bypass and self-route rejection.
+pub(crate) fn is_loopback_host(host: &str) -> bool {
+    let host = host.trim_matches(['[', ']']);
+    let name = host.strip_suffix('.').unwrap_or(host);
+    if name.eq_ignore_ascii_case("localhost")
+        || name
+            .len()
+            .checked_sub(".localhost".len())
+            .and_then(|at| name.get(at..))
+            .is_some_and(|suffix| suffix.eq_ignore_ascii_case(".localhost"))
+    {
+        return true;
+    }
+    host.parse::<IpAddr>()
+        .is_ok_and(|ip| ip.is_loopback() || ip.is_unspecified())
+}
+
 pub(crate) fn is_loopback_target(url: &str) -> bool {
     reqwest::Url::parse(url)
         .ok()
         .and_then(|parsed| parsed.host_str().map(str::to_owned))
-        .is_some_and(|host| {
-            host.eq_ignore_ascii_case("localhost")
-                || host
-                    .trim_matches(['[', ']'])
-                    .parse::<IpAddr>()
-                    .is_ok_and(|ip| ip.is_loopback())
-        })
+        .is_some_and(|host| is_loopback_host(&host))
 }
 
 pub(crate) fn load_app_setting_json(conn: &Connection, key: &str) -> Result<Option<String>> {
@@ -146,7 +197,7 @@ pub(crate) fn load_global_proxy_on_connection(conn: &Connection) -> Result<Globa
         let valid = parsed
             .url
             .as_deref()
-            .and_then(|u| validate_proxy_url(u).ok());
+            .and_then(normalize_saved_proxy_url);
         if let Some(url) = valid {
             return Ok(GlobalProxyConfig {
                 mode: GlobalProxyMode::Custom,
@@ -157,7 +208,12 @@ pub(crate) fn load_global_proxy_on_connection(conn: &Connection) -> Result<Globa
     }
     Ok(GlobalProxyConfig {
         mode: parsed.mode,
-        url: parsed.url.filter(|u| !u.trim().is_empty()),
+        // Keep a preserved URL loadable after the stricter validation too,
+        // so toggling back to Custom does not fail on the ignored suffix.
+        url: parsed
+            .url
+            .filter(|u| !u.trim().is_empty())
+            .map(|u| normalize_saved_proxy_url(&u).unwrap_or(u)),
     })
 }
 
@@ -194,6 +250,10 @@ pub(crate) fn load_provider_proxy_override_on_connection(
         "custom" => ProviderProxyMode::Custom,
         _ => ProviderProxyMode::Inherit,
     };
+    let url = match mode {
+        ProviderProxyMode::Custom => url.and_then(|u| normalize_saved_proxy_url(&u)),
+        _ => url,
+    };
     Ok(Some(ProviderProxyOverride {
         provider_id: id,
         mode,
@@ -223,6 +283,10 @@ pub(crate) fn list_provider_proxy_overrides_on_connection(
             "direct" => ProviderProxyMode::Direct,
             "custom" => ProviderProxyMode::Custom,
             _ => ProviderProxyMode::Inherit,
+        };
+        let url = match mode {
+            ProviderProxyMode::Custom => url.and_then(|u| normalize_saved_proxy_url(&u)),
+            _ => url,
         };
         if mode != ProviderProxyMode::Inherit {
             out.insert(
@@ -361,7 +425,7 @@ pub(crate) fn effective_proxy_for_provider(provider_id: Option<&str>) -> Effecti
             match ov.mode {
                 ProviderProxyMode::Direct => return EffectiveProxy::Direct,
                 ProviderProxyMode::Custom => {
-                    if let Some(url) = ov.url.as_deref().and_then(|u| validate_proxy_url(u).ok()) {
+                    if let Some(url) = ov.url.as_deref().and_then(normalize_saved_proxy_url) {
                         return EffectiveProxy::Custom(url);
                     }
                 }
@@ -526,6 +590,49 @@ mod tests {
     }
 
     #[test]
+    fn validate_proxy_url_rejects_unusable_port_path_query_and_fragment() {
+        // A proxy endpoint is an authority only: port 0 can never be dialed,
+        // and a path/query/fragment is silently ignored by the proxy client,
+        // so accepting them only defers the failure to every request.
+        assert!(validate_proxy_url("http://127.0.0.1:0").is_err());
+        assert!(validate_proxy_url("socks5://127.0.0.1:0").is_err());
+        assert!(validate_proxy_url("http://127.0.0.1:7890/proxy").is_err());
+        assert!(validate_proxy_url("http://127.0.0.1:7890/?token=1").is_err());
+        assert!(validate_proxy_url("http://127.0.0.1:7890/#frag").is_err());
+        // The bare root path stays valid so previously saved configs that
+        // carry a trailing slash keep loading.
+        assert_eq!(
+            validate_proxy_url("http://127.0.0.1:7890/").unwrap(),
+            "http://127.0.0.1:7890/"
+        );
+    }
+
+    #[test]
+    fn loopback_target_recognizes_localhost_forms_and_unspecified_addresses() {
+        for url in [
+            "http://localhost:15721/v1",
+            "http://localhost.:15721/v1",
+            "http://api.localhost:15721/v1",
+            "http://127.0.0.1:15721/v1",
+            "http://[::1]:15721/v1",
+            // Connecting to the unspecified address reaches the local host,
+            // so it must bypass the proxy and count as a self-route too.
+            "http://0.0.0.0:15721/v1",
+            "http://[::]:15721/v1",
+        ] {
+            assert!(is_loopback_target(url), "{url}");
+        }
+        for url in [
+            "https://api.openai.com/v1",
+            "http://localhost.example.com:15721/v1",
+            "http://notlocalhost:15721/v1",
+            "http://192.168.1.10:15721/v1",
+        ] {
+            assert!(!is_loopback_target(url), "{url}");
+        }
+    }
+
+    #[test]
     fn proxy_settings_and_provider_overrides_roundtrip_and_resolve() {
         let _guard = crate::app_db::test_db_guard();
         let saved = save_global_proxy_settings_inner(
@@ -571,5 +678,44 @@ mod tests {
 
         // Reset global proxy back to system default so other tests are unaffected.
         save_global_proxy_settings_inner(GlobalProxyMode::System, None).expect("restore system");
+    }
+
+    #[test]
+    fn saved_proxy_urls_with_ignored_suffixes_keep_custom_routing() {
+        // Before the stricter validation, these URLs were accepted and the
+        // proxy client ignored the suffix, so they can be working saved
+        // configs. Loading must migrate them to the same authority instead
+        // of silently falling back to System / inherited routing, while
+        // validate_proxy_url keeps rejecting them as new input (above).
+        assert_eq!(
+            normalize_saved_proxy_url("http://127.0.0.1:7890/proxy").as_deref(),
+            Some("http://127.0.0.1:7890")
+        );
+        assert_eq!(
+            normalize_saved_proxy_url("http://user:pass@127.0.0.1:7890/#label").as_deref(),
+            Some("http://user:pass@127.0.0.1:7890")
+        );
+        assert_eq!(
+            normalize_saved_proxy_url("socks5h://127.0.0.1:1080/?x=1").as_deref(),
+            Some("socks5h://127.0.0.1:1080")
+        );
+        // Nothing to migrate to: port 0 was never dialable.
+        assert_eq!(normalize_saved_proxy_url("http://127.0.0.1:0/proxy"), None);
+        assert_eq!(normalize_saved_proxy_url("ftp://127.0.0.1:21/proxy"), None);
+
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE app_settings (key TEXT PRIMARY KEY, value_json TEXT, updated_at TEXT);",
+        )
+        .unwrap();
+        save_app_setting_json(
+            &conn,
+            GLOBAL_PROXY_KEY,
+            r#"{"mode":"custom","url":"http://127.0.0.1:7890/proxy"}"#,
+        )
+        .unwrap();
+        let loaded = load_global_proxy_on_connection(&conn).unwrap();
+        assert_eq!(loaded.mode, GlobalProxyMode::Custom);
+        assert_eq!(loaded.url.as_deref(), Some("http://127.0.0.1:7890"));
     }
 }
