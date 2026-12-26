@@ -47,20 +47,20 @@
 <table>
   <tr>
     <td width="190" align="center" valign="middle">
-      <a href="https://codecat.fun/register?aff=CODEXXGH"><img src="docs/sponsors/codecat.png" width="44" height="44" align="middle" alt="" />&nbsp; <strong>Codecat AI</strong></a>
-    </td>
-    <td valign="middle">
-      Thanks to <strong>Codecat AI</strong> for sponsoring Codex-X! One-stop API platform for GPT, Claude, Gemini, DeepSeek, and more. Easy setup via enterprise-grade routes—full-strength models, fewer retries. Pay-as-you-go, no charges on failed requests, balance never expires. ¥3 signup bonus (+¥3 in group), up to 91% off ChatGPT API usage, 5% bonus on ¥20+.
-      <br /><a href="https://codecat.fun/register?aff=CODEXXGH">Get started with Codecat</a>
-    </td>
-  </tr>
-  <tr>
-    <td width="190" align="center" valign="middle">
       <a href="https://dimosky.com/"><img src="docs/sponsors/dimosky.jpg" width="60" height="40" align="middle" alt="" />&nbsp; <strong>AI 能量小店</strong></a>
     </td>
     <td valign="middle">
       Thanks to <strong>AI 能量小店</strong> for sponsoring Codex-X! The store offers <strong>ChatGPT Plus and Pro</strong> subscriptions and renewals. Invoices are available on request.
       <br /><a href="https://dimosky.com/item/24">View the ChatGPT Plus monthly top-up</a>
+    </td>
+  </tr>
+  <tr>
+    <td width="190" align="center" valign="middle">
+      <a href="https://codecat.fun/register?aff=CODEXXGH"><img src="docs/sponsors/codecat.png" width="44" height="44" align="middle" alt="" />&nbsp; <strong>Codecat AI</strong></a>
+    </td>
+    <td valign="middle">
+      Thanks to <strong>Codecat AI</strong> for sponsoring Codex-X! One-stop API platform for GPT, Claude, Gemini, DeepSeek, and more. Easy setup via enterprise-grade routes—full-strength models, fewer retries. Pay-as-you-go, no charges on failed requests, balance never expires. ¥3 signup bonus (+¥3 in group), up to 91% off ChatGPT API usage, 5% bonus on ¥20+.
+      <br /><a href="https://codecat.fun/register?aff=CODEXXGH">Get started with Codecat</a>
     </td>
   </tr>
 </table>
