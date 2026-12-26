@@ -214,7 +214,7 @@ Scan with QQ to join the AI technology discussion group. **Group 1 (3,000 member
 > [!TIP]
 > **Ready after installation, automatically expanded when online.**
 >
-> The app bundle includes 5 templates for offline use. After launch, it synchronizes 6 additional software-development and writing templates, plus later updates, from GitHub `examples/` in the background without waiting for the **Prompt** page to open. Successfully synchronized online versions are cached locally and remain available during temporary network outages.
+> The app bundle includes 5 templates for offline use. After launch, it synchronizes 14 additional software-development and writing templates, plus later updates, from GitHub `examples/` in the background without waiting for the **Prompt** page to open. Successfully synchronized online versions are cached locally and remain available during temporary network outages.
 
 <div align="center">
 <table>
@@ -251,6 +251,46 @@ Scan with QQ to join the AI technology discussion group. **Group 1 (3,000 member
   <tr>
     <td><a href="examples/writing-structured-draft.md"><code>writing-structured-draft.md</code></a></td>
     <td align="left">Turns scattered material into a structured report, proposal, retrospective, or article draft</td>
+    <td align="center">GitHub sync</td>
+  </tr>
+  <tr>
+    <td><a href="examples/software-development-architecture-plan.md"><code>software-development-architecture-plan.md</code></a></td>
+    <td align="left">Architecture and implementation planning before cross-module changes or technology choices</td>
+    <td align="center">GitHub sync</td>
+  </tr>
+  <tr>
+    <td><a href="examples/software-development-refactoring.md"><code>software-development-refactoring.md</code></a></td>
+    <td align="left">Refactoring that preserves observable behavior and keeps rollback risk small</td>
+    <td align="center">GitHub sync</td>
+  </tr>
+  <tr>
+    <td><a href="examples/software-development-test-tdd.md"><code>software-development-test-tdd.md</code></a></td>
+    <td align="left">Test-first development: define the contract, watch it fail, then make it pass</td>
+    <td align="center">GitHub sync</td>
+  </tr>
+  <tr>
+    <td><a href="examples/software-development-token-saver.md"><code>software-development-token-saver.md</code></a></td>
+    <td align="left">Cuts wasted context and tool round-trips without skipping key checks or real tests</td>
+    <td align="center">GitHub sync</td>
+  </tr>
+  <tr>
+    <td><a href="examples/writing-bilingual-translate.md"><code>writing-bilingual-translate.md</code></a></td>
+    <td align="left">Chinese-English translation with consistent terminology and lossless formatting</td>
+    <td align="center">GitHub sync</td>
+  </tr>
+  <tr>
+    <td><a href="examples/writing-de-ai-polish.md"><code>writing-de-ai-polish.md</code></a></td>
+    <td align="left">Removes templated AI phrasing and restores natural, concrete human expression</td>
+    <td align="center">GitHub sync</td>
+  </tr>
+  <tr>
+    <td><a href="examples/writing-product-copy.md"><code>writing-product-copy.md</code></a></td>
+    <td align="left">Product pages, feature promotion, and proposals built on reader problems and credible evidence</td>
+    <td align="center">GitHub sync</td>
+  </tr>
+  <tr>
+    <td><a href="examples/writing-release-notes.md"><code>writing-release-notes.md</code></a></td>
+    <td align="left">Release notes that turn shipped changes into clear, verifiable user-facing updates</td>
     <td align="center">GitHub sync</td>
   </tr>
 </table>
