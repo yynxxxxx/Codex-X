@@ -139,7 +139,19 @@ pub(super) fn terminal(
 }
 
 fn tokens(value: Option<&Value>) -> u64 {
-    value.and_then(Value::as_u64).unwrap_or(0)
+    // Some relays report counts as JSON floats (1200.0); they are not zero.
+    match value {
+        Some(Value::Number(number)) => number
+            .as_u64()
+            .or_else(|| {
+                number
+                    .as_f64()
+                    .filter(|value| value.is_finite() && *value >= 0.0)
+                    .map(|value| value.min(u64::MAX as f64) as u64)
+            })
+            .unwrap_or(0),
+        _ => 0,
+    }
 }
 pub(super) fn usage(api: UpstreamApi, value: Option<&Value>) -> Value {
     let empty = json!({});
