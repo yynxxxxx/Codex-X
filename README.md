@@ -1,10 +1,5 @@
-<p align="center">
-  <a href="README.md"><img src="https://img.shields.io/badge/中文-当前-blue" alt="中文" /></a>
-  <a href="README.en.md"><img src="https://img.shields.io/badge/English-Switch-lightgrey" alt="English" /></a>
-</p>
-
 <div align="center">
-  <img src="apps/desktop/src-tauri/icons/icon.png" alt="Codex-X Logo" width="150" />
+  <img src="apps/desktop/src-tauri/icons/icon.png" alt="Codex-X Logo" width="136" />
 
   # Codex-X
 
@@ -13,25 +8,27 @@
   一款面向 **OpenAI Codex 桌面端 / Codex CLI** 的跨平台桌面工具。把提示词模板、自定义 Prompt、第三方 API 供应商、会话同步、Skills / MCP 和 TOML 配置都放进可视化界面里，不用反复手改文件。
 
   <p>
-    <a href="https://github.com/antonkomarev/github-trending-archive/blob/80b65ba24e649d0a2ce2c6bad776ce1284312a4a/archive/repository/2026/2026-09-22/%28null%29.json" title="GitHub Trending 全球日榜第 12 名（2026-09-22）"><img src="https://img.shields.io/badge/GitHub%20Trending-Global%20%2312-24292f?logo=github&amp;logoColor=white" alt="GitHub Trending 全球日榜第 12 名（2026-09-22）" width="210" align="middle" /></a>
+    <a href="https://github.com/yynxxxxx/Codex-X/releases/latest"><img src="https://img.shields.io/github/v/release/yynxxxxx/Codex-X?label=version&amp;color=blue" alt="version" /></a>
+    <a href="https://github.com/yynxxxxx/Codex-X/releases/latest"><img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-555" alt="platform" /></a>
+    <a href="https://v2.tauri.app/"><img src="https://img.shields.io/badge/built%20with-Tauri%202-24C8DB" alt="tauri" /></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="license" /></a>
+  </p>
+
+  <p>
+    <a href="https://trendshift.io/repositories/104938" title="GitHub Trending Rust 日榜第 2 名（2026-09-20）"><img src="docs/badges/trending-rust-daily.svg" alt="GitHub Trending Rust 日榜第 2 名（2026-09-20）" width="225" /></a>
     &nbsp;
-    <a href="https://trendshift.io/repositories/104938"><img src="https://trendshift.io/api/badge/repositories/104938" alt="GitHub Trending Rust 日榜第 2 名" width="210" align="middle" /></a><br />
-    <sub><a href="https://github.com/antonkomarev/github-trending-archive/blob/aeea175a90b86aba1844727221cf2aaa8decd908/archive/repository/2026/2026-09-20/rust.json">Rust 日榜第 2 · 2026-09-20</a> · <a href="https://github.com/hanishrao/trending-collection/blob/5e670f30866729b5a3b2c8e550836cca5f69de98/api/weekly/rust.json#L19">Rust 周榜第 2 · 2026-09-27</a></sub>
+    <a href="https://github.com/hanishrao/trending-collection/blob/5e670f30866729b5a3b2c8e550836cca5f69de98/api/weekly/rust.json#L19" title="GitHub Trending Rust 周榜第 2 名（2026-09-27）"><img src="docs/badges/trending-rust-weekly.svg" alt="GitHub Trending Rust 周榜第 2 名（2026-09-27）" width="225" /></a>
+    &nbsp;
+    <a href="https://github.com/antonkomarev/github-trending-archive/blob/80b65ba24e649d0a2ce2c6bad776ce1284312a4a/archive/repository/2026/2026-09-22/%28null%29.json" title="GitHub Trending 全球日榜第 12 名（2026-09-22）"><img src="docs/badges/trending-global-daily.svg" alt="GitHub Trending 全球日榜第 12 名（2026-09-22）" width="225" /></a>
   </p>
 
   <p>
-    <img src="https://img.shields.io/github/v/release/yynxxxxx/Codex-X?label=version&color=blue" alt="version" />
-    <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-555" alt="platform" />
-    <img src="https://img.shields.io/badge/built%20with-Tauri%202-24C8DB" alt="tauri" />
-    <img src="https://img.shields.io/badge/license-MIT-green" alt="license" />
-  </p>
-
-  <p>
-    <img src="https://img.shields.io/badge/React-18-61DAFB?logo=react&logoColor=white" />
-    <img src="https://img.shields.io/badge/TypeScript-5-3178C6?logo=typescript&logoColor=white" />
-    <img src="https://img.shields.io/badge/Rust-stable-000000?logo=rust&logoColor=white" />
-    <img src="https://img.shields.io/badge/SQLite-Ready-003B57?logo=sqlite&logoColor=white" />
-    <img src="https://img.shields.io/badge/Vite-Ready-646CFF?logo=vite&logoColor=white" />
+    <b>简体中文</b> · <a href="README.en.md">English</a>
+    &nbsp;&nbsp;|&nbsp;&nbsp;
+    <a href="https://codex-x.site">官方网站</a> ·
+    <a href="https://github.com/yynxxxxx/Codex-X/releases/latest">下载最新版</a> ·
+    <a href="#功能特性">功能特性</a> ·
+    <a href="CHANGELOG.md">更新日志</a>
   </p>
 </div>
 
