@@ -8,6 +8,24 @@
 
 日志不得包含 Token、认证文件内容、用户数据或仅适用于某台电脑的隐私路径。
 
+## 2026-12-27：v0.3.38 发布准备与回归验证
+
+- **第三方 API 供应商推荐与 Codecat AI 预设**：`providerPresets.ts` 新增 `SPONSORED_PROVIDER_PRESETS` 与 `ALL_PROVIDER_PRESETS`，加入 Codecat AI 预设（OpenAI Responses / Claude Messages 双协议变体、专属 API 入口与快捷获取 API Key 跳转，图标 `apps/desktop/public/provider-logos/codecat.png`）；`ProviderPresetPicker.tsx` / `ProvidersPage.tsx` 新增「第三方 API 供应商推荐」/「Recommended API Providers」分组及外部链接触发。
+- **Claude Messages 协议兼容修复（`failover/protocol/mod.rs`）**：支持 Claude 4.6 / 4.7+ / 5.x 版本识别与 `output_config.effort` 上限分级（非 Opus 4.6 上限 `"high"`，Opus 4.6 及 4.7+/5.x 支持 `"max"`）；为工具 `input_schema` 增加本地 `$ref` 解析及顶层 `allOf` / `oneOf` / `anyOf` 扁平化归一化；跨协议切换或工具循环恢复时校验历史 `thinking` / `redacted_thinking` 签名块，缺失时在恢复轮自动关闭 thinking 避免上游拒绝历史。
+- **故障转移模型改写与客户端错误隔离（`failover/proxy.rs`、`failover/controller.rs`）**：新增 `resolve_route_model` 与 `route_supports_model`，主节点保留用户显式模型选择（仅在恢复跨供应商 `source_model` 时改写），切换至备用节点时按目标供应商支持列表或默认模型改写；本地协议/参数校验失败归类为 `400` 客户端错误，主节点（`index == 0`）直接返回 400 且不误切备用供应商，已进入故障转移链路时跳过不兼容节点；`controller.rs` 规范化模型名首尾空白。
+- **路由与故障转移页面交互重构（`ProviderFailoverPage.tsx`、`routingSettings.ts`、`provider-failover.css`）**：移除底部保存栏，总开关、接管、自动故障转移、队列调整、策略预设与熔断恢复均改为即时提交生效，并将监听端口/高级调优参数与最近路由事件收纳为按需展开区。
+- **内置提示词展示元数据补齐（`prompts/catalog.rs`）**：为近期新增的 8 套开发与写作内置提示词（`software-development-{architecture-plan,token-saver,test-tdd,refactoring}.md`、`writing-{release-notes,de-ai-polish,product-copy,bilingual-translate}.md`）补齐中文标题、简介、分类展示与单测。
+- **发布前验证结果（macOS arm64 本地）**：
+  - `npm --prefix apps/desktop run typecheck` 通过；`npm --prefix apps/desktop run build:renderer` 通过且零告警（`index.js` 462.79 kB）。
+  - 前端 Node 单测（26 个测试文件，排除既有本机 SDK 形状差异用例 `codexLocaleInstalledSdk.test.mjs`）：**216 passed / 0 failed**；Python 脚本测试（`test_wsl_session_snapshot.py`、`test_validate_updater_release.py`）：**27 passed / 0 failed**。
+  - `cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets --locked` 零错误、零新告警（仅余既有 `sessions/wsl.rs` 2 条 MSRV 1.89 兼容提示）。
+  - `cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml`：**881 passed / 0 failed / 2 ignored**。
+  - Windows 仅 MSI 打包与在线更新边界未改动；四平台正式产物、Apple 公证与 Windows MSI 安装升级检查交由 `v0.3.38` Release 工作流完成。
+- **UI 2.0（`v0.4.0`）路线图拍板（A/A/A/A）**：
+  - 采用纯石墨极简（Graphite Monochrome）OKLCH 灰阶体系（决策 A），彩色仅保留给状态圆点与供应商 Logo。
+  - macOS 默认开启 `Effect::Menu` 透明画布并提供关闭开关、Windows MSI 坚持纯色高对比画布（决策 A）；侧栏主导航收拢为 2 组 7 项、`TOML`/`关于` 下沉底栏并支持 `⌘B` 折叠至图标栏（决策 A）。
+  - 先行发布 `v0.3.38` 交付现网修复与 Codecat 预设，UI 2.0 独立作为 `v0.4.0` 分 4 阶段（Token 底座 → 画布浮岛壳层 → 高频核心页 → 设置聚合与清理 `dark-theme.css`）平滑重构（决策 A）。
+
 ## 2026-12-22：v0.3.37 正式发布与 PR #84/#85 整合验证
 
 - 合并 PR `#84`（`4115600`，声明式认证供应商不继承旧 `auth.json` 密钥）与 PR `#85`（`6ff9d63`，前后端 14 个协议别名对齐并保留未知协议名）；以更完整的 User-Agent 策略框架落地 Issue `#82`（替代 PR `#83`），并对 PR `#86` 提出 P1/P2 修改意见。

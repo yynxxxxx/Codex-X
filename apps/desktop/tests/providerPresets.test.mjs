@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createPresetProvider, PROVIDER_PRESETS } from "../src/providerPresets.ts";
+import { createPresetProvider, getProviderPreset, getProviderPresetVariant, PROVIDER_PRESETS, SPONSORED_PROVIDER_PRESETS } from "../src/providerPresets.ts";
 
 test("region and plan changes create independent credentials and endpoint settings", () => {
   const china = createPresetProvider("minimax", "cn");
@@ -79,4 +79,31 @@ test("preset menus contain their real default model and use native Responses rou
   assert.deepEqual(createPresetProvider("kimi", "default").modelMappings.map((row) => row.model), ["kimi-k3"]);
   assert.equal(createPresetProvider("official", ""), null);
   assert.equal(createPresetProvider("custom", ""), null);
+});
+
+test("sponsored Codecat AI preset exposes dedicated endpoint, CTA link, and both Responses and Claude variants", () => {
+  assert.equal(SPONSORED_PROVIDER_PRESETS[0]?.id, "codecat");
+  assert.equal(getProviderPreset("codecat")?.iconSrc, "/provider-logos/codecat.png");
+
+  const defaultVariant = getProviderPresetVariant("codecat", "");
+  assert.equal(defaultVariant?.id, "default");
+  assert.equal(defaultVariant?.actionUrl, "https://codecat.fun/register?aff=CODEXXAPP");
+  assert.equal(defaultVariant?.actionLabel, "获取 API Key");
+
+  const responsesDraft = createPresetProvider("codecat", "default", 'approval_policy = "on-request"\n');
+  assert.equal(responsesDraft.providerName, "Codecat AI");
+  assert.equal(responsesDraft.baseUrl, "https://api.catgw.com/v1");
+  assert.equal(responsesDraft.model, "gpt-6.3-astra");
+  assert.equal(responsesDraft.wireApi, "responses");
+  assert.equal(responsesDraft.upstreamApi, "responses");
+  assert.equal(responsesDraft.apiKey, "");
+  assert.equal(responsesDraft.tomlConfig, 'approval_policy = "on-request"\n');
+
+  const claudeDraft = createPresetProvider("codecat", "claude");
+  assert.equal(claudeDraft.providerName, "Codecat AI (Claude)");
+  assert.equal(claudeDraft.baseUrl, "https://api.catgw.com/v1");
+  assert.equal(claudeDraft.model, "claude-opus-5-6");
+  assert.equal(claudeDraft.wireApi, "responses");
+  assert.equal(claudeDraft.upstreamApi, "anthropic_messages");
+  assert.equal(claudeDraft.apiKey, "");
 });

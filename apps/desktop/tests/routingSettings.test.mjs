@@ -1,13 +1,55 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { applyRoutingPreset, detectRoutingPreset, parseRoutingDraft, routingDraft, routingFields, routingPresets, sameRoutingDraft } from "../src/routingSettings.ts";
+import {
+  applyPresetToSettings,
+  applyRoutingPreset,
+  buildAutoFailoverToggleSettings,
+  buildQueueUpdateSettings,
+  buildQuickEnableSettings,
+  buildRouterToggleSettings,
+  buildTakeoverToggleSettings,
+  detectRoutingPreset,
+  extractListenDraft,
+  extractTuningDraft,
+  formatListenHostPort,
+  formatProviderHost,
+  parseRoutingDraft,
+  routingDraft,
+  routingFields,
+  routingPresets,
+  sameListenDraft,
+  sameRoutingDraft,
+  sameTuningDraft,
+} from "../src/routingSettings.ts";
 
-const saved = () => ({ version: 2, routerEnabled: false, takeoverEnabled: false, autoFailoverEnabled: false, listenAddress: "127.0.0.1", listenPort: 15721,
-  providerIds: [], maxRetries: 3, streamingFirstByteTimeout: 60, streamingIdleTimeout: 120, nonStreamingTimeout: 600,
-  circuitFailureThreshold: 4, circuitSuccessThreshold: 2, circuitTimeoutSeconds: 60, circuitErrorRateThreshold: 0.6, circuitMinRequests: 10 });
+const saved = () => ({
+  version: 2,
+  routerEnabled: false,
+  takeoverEnabled: false,
+  autoFailoverEnabled: false,
+  listenAddress: "127.0.0.1",
+  listenPort: 15721,
+  providerIds: [],
+  maxRetries: 3,
+  streamingFirstByteTimeout: 60,
+  streamingIdleTimeout: 120,
+  nonStreamingTimeout: 600,
+  circuitFailureThreshold: 4,
+  circuitSuccessThreshold: 2,
+  circuitTimeoutSeconds: 60,
+  circuitErrorRateThreshold: 0.6,
+  circuitMinRequests: 10,
+});
 
 test("saved routing settings roundtrip without changing switches, queue or percentage", () => {
-  const settings = { ...saved(), routerEnabled: true, takeoverEnabled: true, autoFailoverEnabled: true, providerIds: ["p2", "p1"], circuitErrorRateThreshold: 0.625 };
+  const settings = {
+    ...saved(),
+    routerEnabled: true,
+    takeoverEnabled: true,
+    autoFailoverEnabled: true,
+    providerIds: ["p2", "p1"],
+    circuitErrorRateThreshold: 0.625,
+  };
   const draft = routingDraft(settings);
   assert.equal(draft.circuitErrorRateThreshold, "62.5");
   assert.deepEqual(parseRoutingDraft(draft), { settings, errors: {} });
@@ -63,12 +105,20 @@ test("the queue accepts one through 64 providers without an eight-provider limit
 test("draft comparison detects independent switch, listening, tuning and queue changes", () => {
   const original = routingDraft({ ...saved(), providerIds: ["a", "b"] });
   assert.ok(sameRoutingDraft(original, routingDraft({ ...saved(), providerIds: ["a", "b"] })));
-  for (const change of [{ routerEnabled: true }, { takeoverEnabled: true }, { autoFailoverEnabled: true }, { listenAddress: "::1" }, { listenPort: "15722" }, { providerIds: ["b", "a"] }, ...routingFields.map(({ key }) => ({ [key]: original[key] + "0" }))]) {
+  for (const change of [
+    { routerEnabled: true },
+    { takeoverEnabled: true },
+    { autoFailoverEnabled: true },
+    { listenAddress: "::1" },
+    { listenPort: "15722" },
+    { providerIds: ["b", "a"] },
+    ...routingFields.map(({ key }) => ({ [key]: original[key] + "0" })),
+  ]) {
     assert.equal(sameRoutingDraft(original, { ...original, ...change }), false);
   }
 });
 
-test("routing presets are valid and roundtrip cleanly through detectRoutingPreset", () => {
+test("routing presets are valid and roundtrip cleanly through detectRoutingPreset and applyPresetToSettings", () => {
   const base = routingDraft(saved());
   assert.equal(detectRoutingPreset(base), "balanced");
   for (const preset of routingPresets) {
@@ -76,6 +126,94 @@ test("routing presets are valid and roundtrip cleanly through detectRoutingPrese
     assert.equal(detectRoutingPreset(applied), preset.id);
     const parsed = parseRoutingDraft(applied);
     assert.ok(parsed.settings, `preset ${preset.id} should parse cleanly`);
+    const directSettings = applyPresetToSettings(saved(), preset.id);
+    assert.equal(detectRoutingPreset(extractTuningDraft(directSettings)), preset.id);
   }
   assert.equal(detectRoutingPreset({ ...base, maxRetries: "9" }), "custom");
+});
+
+test("instant-apply switch builders enforce router/takeover/failover invariants atomically", () => {
+  const off = saved();
+  // Turning takeover ON auto-enables router in one atomic step
+  const takeoverOn = buildTakeoverToggleSettings(off, true);
+  assert.deepEqual(
+    { router: takeoverOn.routerEnabled, takeover: takeoverOn.takeoverEnabled },
+    { router: true, takeover: true },
+  );
+  // Turning router OFF also disables takeover
+  const routerOff = buildRouterToggleSettings(takeoverOn, false);
+  assert.deepEqual(
+    { router: routerOff.routerEnabled, takeover: routerOff.takeoverEnabled },
+    { router: false, takeover: false },
+  );
+
+  // Turning auto-failover ON with empty queue seeds current primary & enables router + takeover
+  const autoOn = buildAutoFailoverToggleSettings(off, true, {
+    primaryId: "p2",
+    primaryEligible: true,
+    primaryOfficial: false,
+    eligibleProviderIds: ["p1", "p2", "p3"],
+  });
+  assert.ok(autoOn.settings);
+  assert.equal(autoOn.settings.routerEnabled, true);
+  assert.equal(autoOn.settings.takeoverEnabled, true);
+  assert.equal(autoOn.settings.autoFailoverEnabled, true);
+  assert.deepEqual(autoOn.settings.providerIds, ["p2"]);
+
+  // Turning auto-failover ON with no eligible providers returns clear error reason
+  const autoBlocked = buildAutoFailoverToggleSettings(off, true, {
+    primaryId: null,
+    primaryEligible: false,
+    primaryOfficial: false,
+    eligibleProviderIds: [],
+  });
+  assert.equal(autoBlocked.settings, null);
+  assert.equal(autoBlocked.reason, "no_eligible_providers");
+
+  // Quick-enable places active API primary first followed by all remaining eligible backups
+  const quick = buildQuickEnableSettings(off, {
+    primaryId: "p2",
+    primaryEligible: true,
+    primaryOfficial: false,
+    eligibleProviderIds: ["p1", "p2", "p3"],
+  });
+  assert.ok(quick.settings);
+  assert.deepEqual(quick.settings.providerIds, ["p2", "p1", "p3"]);
+  assert.equal(quick.settings.autoFailoverEnabled, true);
+});
+
+test("instant-apply queue updates deduplicate and auto-pause failover when queue empties", () => {
+  const active = {
+    ...saved(),
+    routerEnabled: true,
+    takeoverEnabled: true,
+    autoFailoverEnabled: true,
+    providerIds: ["p1", "p2"],
+  };
+
+  // Reordering keeps auto-failover active
+  const reordered = buildQueueUpdateSettings(active, ["p2", "p1", "p2"], ["p1", "p2"]);
+  assert.deepEqual(reordered.settings.providerIds, ["p2", "p1"]);
+  assert.equal(reordered.settings.autoFailoverEnabled, true);
+  assert.equal(reordered.autoPaused, false);
+
+  // Removing the last provider auto-pauses failover so backend never rejects the instant save
+  const emptied = buildQueueUpdateSettings(active, [], ["p1", "p2"]);
+  assert.deepEqual(emptied.settings.providerIds, []);
+  assert.equal(emptied.settings.autoFailoverEnabled, false);
+  assert.equal(emptied.autoPaused, true);
+});
+
+test("listen and tuning draft extractors and host formatter behave cleanly", () => {
+  const s = saved();
+  assert.ok(sameListenDraft(extractListenDraft(s), { listenAddress: " 127.0.0.1 ", listenPort: "15721" }));
+  assert.equal(sameListenDraft(extractListenDraft(s), { listenAddress: "127.0.0.1", listenPort: "15722" }), false);
+  assert.ok(sameTuningDraft(extractTuningDraft(s), extractTuningDraft(s)));
+  assert.equal(formatProviderHost("https://api.openai.com/v1/responses"), "api.openai.com");
+  assert.equal(formatProviderHost("http://127.0.0.1:8080/v1"), "127.0.0.1:8080");
+  assert.equal(formatProviderHost(""), "");
+  assert.equal(formatListenHostPort("127.0.0.1", 15721), "127.0.0.1:15721");
+  assert.equal(formatListenHostPort("::1", 15721), "[::1]:15721");
+  assert.equal(formatListenHostPort("[::1]", 15721), "[::1]:15721");
+  assert.equal(formatListenHostPort("2001:db8::1", 15722), "[2001:db8::1]:15722");
 });

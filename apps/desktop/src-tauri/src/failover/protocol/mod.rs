@@ -231,7 +231,7 @@ pub(crate) fn prepare(
             }
         }
     }
-    let messages = input_messages(&body, &context)?;
+    let messages = input_messages(api, &body, &context)?;
     let converted = match api {
         UpstreamApi::ChatCompletions => chat_request(&body, &messages, &context)?,
         UpstreamApi::AnthropicMessages => anthropic_request(&body, &messages, &context)?,
@@ -246,6 +246,7 @@ pub(crate) fn prepare(
 }
 
 fn input_messages(
+    api: UpstreamApi,
     body: &Value,
     context: &ToolContext,
 ) -> std::result::Result<Vec<Message>, String> {
@@ -331,6 +332,14 @@ fn input_messages(
                         pending_call_ids.clear();
                     }
                     if let Some(encoded) = item.get("encrypted_content").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                        if api == UpstreamApi::AnthropicMessages
+                            && !encoded.starts_with("codex-x-bridge:")
+                        {
+                            // Opaque foreign reasoning ciphertext (e.g. from OpenAI Responses)
+                            // has no Anthropic signature; skip it so mid-session provider
+                            // switches and post-failover turns continue cleanly.
+                            continue;
+                        }
                         let value = decode_thinking(encoded)?;
                         append_part(&mut messages, "assistant", Part::Thinking(value));
                     } else if let Some(summary) = item.get("summary").and_then(Value::as_array) {
@@ -691,12 +700,26 @@ fn chat_tool_choice(choice: &Value, context: &ToolContext) -> std::result::Resul
     Err("该上游协议不支持此 tool_choice".into())
 }
 
+fn is_valid_anthropic_thinking_block(block: &Value) -> bool {
+    match block.get("type").and_then(Value::as_str) {
+        Some("thinking") => block
+            .get("signature")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.is_empty()),
+        Some("redacted_thinking") => block
+            .get("data")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.is_empty()),
+        _ => false,
+    }
+}
+
 fn anthropic_part(part: &Part) -> std::result::Result<Option<Value>, String> {
-    Ok(Some(match part {
-        Part::Text(text) => json!({"type":"text","text":text}),
+    Ok(match part {
+        Part::Text(text) => (!text.is_empty()).then(|| json!({"type":"text","text":text})),
         Part::Image(url, detail) => {
             check_native_image_detail(detail.as_deref())?;
-            json!({"type":"image","source":anthropic_source(url)?})
+            Some(json!({"type":"image","source":anthropic_source(url)?}))
         }
         Part::File(file) => {
             let data = file
@@ -704,25 +727,104 @@ fn anthropic_part(part: &Part) -> std::result::Result<Option<Value>, String> {
                 .or_else(|| file.get("file_url"))
                 .and_then(Value::as_str)
                 .ok_or("文件缺少数据或 URL")?;
-            json!({"type":"document","source":if data.starts_with("data:") || data.starts_with("http") {anthropic_source(data)?} else {json!({"type":"base64","media_type":"application/pdf","data":data})}})
+            Some(json!({"type":"document","source":if data.starts_with("data:") || data.starts_with("http") {anthropic_source(data)?} else {json!({"type":"base64","media_type":"application/pdf","data":data})}}))
         }
         Part::Call {
             id,
             name,
             arguments,
-        } => json!({"type":"tool_use","id":id,"name":name,"input":parse_arguments(arguments)?}),
+        } => Some(json!({"type":"tool_use","id":id,"name":name,"input":parse_arguments(arguments)?})),
         Part::Result { id, output } => {
-            json!({"type":"tool_result","tool_use_id":id,"content":output_parts(output)?.iter().map(anthropic_part).collect::<std::result::Result<Vec<_>, _>>()?.into_iter().flatten().collect::<Vec<_>>()})
+            let blocks = output_parts(output)?
+                .iter()
+                .map(anthropic_part)
+                .collect::<std::result::Result<Vec<_>, _>>()?
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>();
+            Some(json!({"type":"tool_result","tool_use_id":id,"content":blocks}))
         }
         Part::Thinking(v) => {
             if v.get("protocol").and_then(Value::as_str) != Some("anthropic") {
-                return Err(
-                    "该推理历史缺少 Anthropic 签名，无法转发；请新建会话或使用原协议供应商".into(),
-                );
+                // Gracefully omit unsigned/foreign reasoning items (e.g. from OpenAI,
+                // DeepSeek, or Gemini) instead of rejecting mid-session provider switches.
+                None
+            } else {
+                v.get("block")
+                    .filter(|block| is_valid_anthropic_thinking_block(block))
+                    .cloned()
             }
-            v.get("block").cloned().ok_or("Anthropic 推理历史无效")?
         }
-    }))
+    })
+}
+
+fn anthropic_claude_version(model: &str) -> Option<(u32, u32)> {
+    let lower = model.trim().to_ascii_lowercase();
+    let (_, tail) = lower.rsplit_once("claude")?;
+    let tokens: Vec<&str> = tail
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let is_version_num =
+        |s: &str| !s.is_empty() && s.len() <= 2 && s.bytes().all(|b| b.is_ascii_digit());
+    for (idx, token) in tokens.iter().enumerate() {
+        if is_version_num(token) {
+            let major: u32 = token.parse().ok()?;
+            let minor: u32 = tokens
+                .get(idx + 1)
+                .filter(|next| is_version_num(next))
+                .and_then(|next| next.parse().ok())
+                .unwrap_or(0);
+            return Some((major, minor));
+        }
+    }
+    None
+}
+
+fn anthropic_supports_max_effort(model: &str, version: (u32, u32)) -> bool {
+    // Claude 4.7+/5.x and Opus 4.6 accept `output_config.effort = "max"`.
+    // Non-Opus 4.6 models (notably `claude-sonnet-4-6`) cap effort at `"high"`.
+    version >= (4, 7) || model.to_ascii_lowercase().contains("opus")
+}
+
+fn anthropic_can_enable_thinking(messages: &[Value]) -> bool {
+    // When thinking is enabled, Anthropic requires every assistant turn after the
+    // last normal user message (i.e. inside an active trailing tool_use/tool_result
+    // chain, or a trailing assistant prefill) to begin with a signed `thinking`
+    // or `redacted_thinking` block. If we just switched/failed over from another
+    // provider mid-tool-loop, disable thinking for this recovery turn so Anthropic
+    // does not reject the history.
+    for message in messages.iter().rev() {
+        match message.get("role").and_then(Value::as_str) {
+            Some("user") => {
+                let has_tool_result = message
+                    .get("content")
+                    .and_then(Value::as_array)
+                    .is_some_and(|blocks| {
+                        blocks
+                            .iter()
+                            .any(|b| b.get("type").and_then(Value::as_str) == Some("tool_result"))
+                    });
+                if !has_tool_result {
+                    return true;
+                }
+            }
+            Some("assistant") => {
+                let starts_with_thinking = message
+                    .get("content")
+                    .and_then(Value::as_array)
+                    .and_then(|blocks| blocks.first())
+                    .and_then(|b| b.get("type"))
+                    .and_then(Value::as_str)
+                    .is_some_and(|kind| matches!(kind, "thinking" | "redacted_thinking"));
+                if !starts_with_thinking {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
+    true
 }
 
 fn anthropic_request(
@@ -771,11 +873,17 @@ fn anthropic_request(
     if messages[0]["role"] != "user" {
         return Err("Anthropic 对话须包含首条用户消息；请新建会话并发送完整对话".into());
     }
+    let model_name = body.get("model").and_then(Value::as_str).unwrap_or("");
+    let adaptive_version = anthropic_claude_version(model_name).filter(|&v| v >= (4, 6));
+    let requested_effort = body.pointer("/reasoning/effort").and_then(Value::as_str);
+    let can_enable_thinking = anthropic_can_enable_thinking(&messages);
+    let adaptive_active =
+        adaptive_version.is_some() && can_enable_thinking && requested_effort.is_some_and(|e| e != "none");
     let max = body
         .get("max_output_tokens")
         .and_then(Value::as_u64)
         .filter(|v| *v > 0)
-        .unwrap_or(8192);
+        .unwrap_or(if adaptive_active { 16384 } else { 8192 });
     let mut result = json!({"model":body["model"],"messages":messages,"max_tokens":max,"stream":body.get("stream").and_then(Value::as_bool).unwrap_or(false)});
     if !system.is_empty() {
         result["system"] = json!(system.join("\n\n"));
@@ -792,31 +900,77 @@ fn anthropic_request(
             stop.clone()
         };
     }
-    if let Some(effort) = body.pointer("/reasoning/effort").and_then(Value::as_str) {
-        let budget: u64 = match effort {
-            "minimal" | "low" => 1024,
-            "medium" => 4096,
-            "high" => 8192,
-            "xhigh" | "max" => 16384,
-            "ultra" => 32768,
-            "none" => 0,
-            _ => return Err(format!("Anthropic 无法映射 reasoning.effort={effort}")),
-        };
-        let budget = budget.min(max / 2);
-        if budget >= 1024 {
-            if body.get("temperature").is_some_and(|v| !v.is_null())
-                || body.get("top_p").is_some_and(|v| !v.is_null())
-            {
-                return Err(
-                    "Anthropic thinking 与显式 temperature/top_p 不兼容；请移除采样参数或关闭推理"
-                        .into(),
-                );
+    if let Some(effort) = requested_effort {
+        if let Some(version) = adaptive_version {
+            let mapped_effort = match effort {
+                "none" => None,
+                "minimal" | "low" => Some("low"),
+                "medium" => Some("medium"),
+                "high" => Some("high"),
+                "xhigh" | "max" | "ultra" => {
+                    if anthropic_supports_max_effort(model_name, version) {
+                        Some("max")
+                    } else {
+                        Some("high")
+                    }
+                }
+                _ => return Err(format!("Anthropic 无法映射 reasoning.effort={effort}")),
+            };
+            if let Some(level) = mapped_effort.filter(|_| can_enable_thinking) {
+                if body.get("temperature").is_some_and(|v| !v.is_null())
+                    || body.get("top_p").is_some_and(|v| !v.is_null())
+                {
+                    return Err(
+                        "Anthropic thinking 与显式 temperature/top_p 不兼容；请移除采样参数或关闭推理"
+                            .into(),
+                    );
+                }
+                result["thinking"] = json!({"type":"adaptive"});
+                if result.get("output_config").is_none() {
+                    result["output_config"] = json!({});
+                }
+                result["output_config"]["effort"] = json!(level);
             }
-            result["thinking"] = json!({"type":"enabled","budget_tokens":budget});
+        } else {
+            let budget: u64 = match effort {
+                "minimal" | "low" => 1024,
+                "medium" => 4096,
+                "high" => 8192,
+                "xhigh" | "max" => 16384,
+                "ultra" => 32768,
+                "none" => 0,
+                _ => return Err(format!("Anthropic 无法映射 reasoning.effort={effort}")),
+            };
+            let budget = budget.min(max / 2);
+            if budget >= 1024 && can_enable_thinking {
+                if body.get("temperature").is_some_and(|v| !v.is_null())
+                    || body.get("top_p").is_some_and(|v| !v.is_null())
+                {
+                    return Err(
+                        "Anthropic thinking 与显式 temperature/top_p 不兼容；请移除采样参数或关闭推理"
+                            .into(),
+                    );
+                }
+                result["thinking"] = json!({"type":"enabled","budget_tokens":budget});
+            }
         }
     }
     if !context.declarations.is_empty() {
-        result["tools"] = json!(context.declarations.iter().map(|d| {let mut tool=json!({"name":d["name"],"description":d["description"],"input_schema":d["parameters"]});if let Some(strict)=d.get("strict"){tool["strict"]=strict.clone();}tool}).collect::<Vec<_>>());
+        result["tools"] = json!(context
+            .declarations
+            .iter()
+            .map(|d| {
+                let mut tool = json!({
+                    "name": d["name"],
+                    "description": d["description"],
+                    "input_schema": normalize_anthropic_input_schema(&d["parameters"])
+                });
+                if let Some(strict) = d.get("strict") {
+                    tool["strict"] = strict.clone();
+                }
+                tool
+            })
+            .collect::<Vec<_>>());
         if let Some(choice) = body.get("tool_choice") {
             result["tool_choice"] = match choice.as_str() {
                 Some("auto") => json!({"type":"auto"}),
@@ -846,6 +1000,564 @@ fn anthropic_request(
     }
     apply_text_format(UpstreamApi::AnthropicMessages, body, &mut result)?;
     Ok(result)
+}
+
+const MAX_SCHEMA_FLATTEN_DEPTH: usize = 16;
+
+enum SchemaBranchKind {
+    NonObject,
+    Object { also_allows_non_object: bool },
+}
+
+fn normalize_anthropic_input_schema(schema: &Value) -> Value {
+    let mut visited_refs = HashSet::new();
+    let mut normalized = flatten_anthropic_top_level_schema(schema, schema, &mut visited_refs, 0);
+    normalized.remove("oneOf");
+    normalized.remove("allOf");
+    normalized.remove("anyOf");
+    normalized.remove("$ref");
+    normalized.insert("type".into(), json!("object"));
+    if !normalized.get("properties").is_some_and(Value::is_object) {
+        normalized.insert("properties".into(), json!({}));
+    }
+    Value::Object(normalized)
+}
+
+fn resolve_local_json_pointer<'a>(root: &'a Value, pointer: &str) -> Option<&'a Value> {
+    let rest = pointer.strip_prefix("#/")?;
+    let mut current = root;
+    for raw in rest.split('/') {
+        let token = raw.replace("~1", "/").replace("~0", "~");
+        current = match current {
+            Value::Object(map) => map.get(&token)?,
+            Value::Array(arr) => arr.get(token.parse::<usize>().ok()?)?,
+            _ => return None,
+        };
+    }
+    Some(current)
+}
+
+fn classify_schema_branch(
+    branch: &Value,
+    root: &Value,
+    visited_refs: &mut HashSet<String>,
+    depth: usize,
+) -> SchemaBranchKind {
+    if depth > MAX_SCHEMA_FLATTEN_DEPTH {
+        return SchemaBranchKind::NonObject;
+    }
+    let Some(obj) = branch.as_object() else {
+        return SchemaBranchKind::NonObject;
+    };
+    if let Some(ptr) = obj.get("$ref").and_then(Value::as_str) {
+        if ptr.starts_with("#/") && visited_refs.insert(ptr.to_owned()) {
+            let kind = resolve_local_json_pointer(root, ptr)
+                .map(|target| classify_schema_branch(target, root, visited_refs, depth + 1))
+                .unwrap_or(SchemaBranchKind::NonObject);
+            visited_refs.remove(ptr);
+            return kind;
+        }
+    }
+    let has_object_keywords = obj.get("properties").is_some_and(Value::is_object)
+        || obj.contains_key("allOf")
+        || obj.contains_key("oneOf")
+        || obj.contains_key("anyOf")
+        || obj.contains_key("required")
+        || obj.contains_key("additionalProperties");
+    match obj.get("type") {
+        Some(Value::String(kind)) if kind == "object" => SchemaBranchKind::Object {
+            also_allows_non_object: false,
+        },
+        Some(Value::String(_)) => {
+            if has_object_keywords {
+                SchemaBranchKind::Object {
+                    also_allows_non_object: true,
+                }
+            } else {
+                SchemaBranchKind::NonObject
+            }
+        }
+        Some(Value::Array(types)) => {
+            let allows_object = types.iter().any(|t| t.as_str() == Some("object"));
+            let allows_other = types.iter().any(|t| t.as_str() != Some("object"));
+            if allows_object || has_object_keywords {
+                SchemaBranchKind::Object {
+                    also_allows_non_object: allows_other,
+                }
+            } else {
+                SchemaBranchKind::NonObject
+            }
+        }
+        _ => SchemaBranchKind::Object {
+            also_allows_non_object: false,
+        },
+    }
+}
+
+fn flatten_anthropic_top_level_schema(
+    schema: &Value,
+    root: &Value,
+    visited_refs: &mut HashSet<String>,
+    depth: usize,
+) -> Map<String, Value> {
+    let mut default_schema = Map::new();
+    default_schema.insert("type".into(), json!("object"));
+    default_schema.insert("properties".into(), json!({}));
+
+    if depth > MAX_SCHEMA_FLATTEN_DEPTH {
+        return default_schema;
+    }
+    let Some(raw) = schema.as_object() else {
+        return default_schema;
+    };
+
+    let mut obj = raw.clone();
+    let ref_target = obj
+        .remove("$ref")
+        .and_then(|v| v.as_str().map(str::to_owned));
+    let all_of = obj.remove("allOf");
+    let one_of = obj.remove("oneOf");
+    let any_of = obj.remove("anyOf");
+
+    let mut properties = obj
+        .remove("properties")
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+    let mut required = extract_required_keys(obj.remove("required").as_ref());
+    let mut description = obj
+        .remove("description")
+        .and_then(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned));
+    let mut additional_properties = obj.remove("additionalProperties");
+
+    // 1. Resolve local `$ref` at top-level or combinator branch level.
+    if let Some(ptr) = ref_target.filter(|p| p.starts_with("#/")) {
+        if visited_refs.insert(ptr.clone()) {
+            if let Some(target) = resolve_local_json_pointer(root, &ptr) {
+                let resolved =
+                    flatten_anthropic_top_level_schema(target, root, visited_refs, depth + 1);
+                merge_all_of_branch(
+                    resolved,
+                    &mut obj,
+                    &mut properties,
+                    &mut required,
+                    &mut description,
+                    &mut additional_properties,
+                );
+            }
+            visited_refs.remove(&ptr);
+        }
+    }
+
+    // 2. Merge top-level `allOf` (union properties, union required, preserve constraints).
+    if let Some(Value::Array(branches)) = all_of {
+        for branch in &branches {
+            if !branch.is_object() {
+                continue;
+            }
+            let flat = flatten_anthropic_top_level_schema(branch, root, visited_refs, depth + 1);
+            merge_all_of_branch(
+                flat,
+                &mut obj,
+                &mut properties,
+                &mut required,
+                &mut description,
+                &mut additional_properties,
+            );
+        }
+    }
+
+    // 3. Flatten top-level `oneOf` and `anyOf` (union object properties, intersect required).
+    for (keyword, combinator) in [("oneOf", one_of), ("anyOf", any_of)] {
+        if let Some(Value::Array(branches)) = combinator {
+            merge_union_branches(
+                keyword,
+                &branches,
+                root,
+                visited_refs,
+                depth,
+                &mut obj,
+                &mut properties,
+                &mut required,
+                &mut description,
+                &mut additional_properties,
+            );
+        }
+    }
+
+    obj.insert("type".into(), json!("object"));
+    obj.insert("properties".into(), Value::Object(properties));
+    if !required.is_empty() {
+        obj.insert(
+            "required".into(),
+            Value::Array(required.into_iter().map(Value::String).collect()),
+        );
+    }
+    if let Some(desc) = description {
+        obj.insert("description".into(), Value::String(desc));
+    }
+    if let Some(ap) = additional_properties {
+        obj.insert("additionalProperties".into(), ap);
+    }
+    obj
+}
+
+fn merge_all_of_branch(
+    mut branch: Map<String, Value>,
+    target_meta: &mut Map<String, Value>,
+    properties: &mut Map<String, Value>,
+    required: &mut Vec<String>,
+    description: &mut Option<String>,
+    additional_properties: &mut Option<Value>,
+) {
+    if let Some(Value::Object(branch_props)) = branch.remove("properties") {
+        for (key, value) in branch_props {
+            if let Some(existing) = properties.remove(&key) {
+                properties.insert(key, merge_property_all_of(existing, value));
+            } else {
+                properties.insert(key, value);
+            }
+        }
+    }
+    let branch_required = extract_required_keys(branch.remove("required").as_ref());
+    append_required_unique(required, branch_required);
+    if let Some(desc) = branch
+        .remove("description")
+        .and_then(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned))
+    {
+        merge_description(description, &desc);
+    }
+    if let Some(ap) = branch.remove("additionalProperties") {
+        match additional_properties {
+            None => *additional_properties = Some(ap),
+            Some(Value::Bool(false)) => {}
+            _ if ap == Value::Bool(false) => *additional_properties = Some(Value::Bool(false)),
+            _ => {}
+        }
+    }
+    preserve_schema_defs(&mut branch, target_meta);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn merge_union_branches(
+    keyword: &str,
+    branches: &[Value],
+    root: &Value,
+    visited_refs: &mut HashSet<String>,
+    depth: usize,
+    target_meta: &mut Map<String, Value>,
+    properties: &mut Map<String, Value>,
+    required: &mut Vec<String>,
+    description: &mut Option<String>,
+    additional_properties: &mut Option<Value>,
+) {
+    let mut object_branches = Vec::new();
+    let mut has_non_object_branch = false;
+
+    for branch in branches {
+        match classify_schema_branch(branch, root, visited_refs, depth) {
+            SchemaBranchKind::NonObject => {
+                has_non_object_branch = true;
+            }
+            SchemaBranchKind::Object {
+                also_allows_non_object,
+            } => {
+                if also_allows_non_object {
+                    has_non_object_branch = true;
+                }
+                object_branches.push(flatten_anthropic_top_level_schema(
+                    branch,
+                    root,
+                    visited_refs,
+                    depth + 1,
+                ));
+            }
+        }
+    }
+
+    if object_branches.is_empty() {
+        return;
+    }
+
+    let mut union_props = Map::new();
+    let mut required_sets: Vec<Vec<String>> = Vec::with_capacity(object_branches.len());
+    let mut all_forbid_additional = !has_non_object_branch;
+    let mut branch_hints = Vec::new();
+
+    for mut branch in object_branches {
+        if let Some(hint) = branch_hint_summary(&branch) {
+            if !branch_hints.contains(&hint) {
+                branch_hints.push(hint);
+            }
+        }
+        let branch_req = extract_required_keys(branch.remove("required").as_ref());
+        required_sets.push(branch_req);
+
+        if branch.remove("additionalProperties") != Some(Value::Bool(false)) {
+            all_forbid_additional = false;
+        }
+        if let Some(Value::Object(branch_props)) = branch.remove("properties") {
+            for (key, value) in branch_props {
+                if let Some(existing) = union_props.remove(&key) {
+                    union_props.insert(key, merge_property_union(existing, value));
+                } else {
+                    union_props.insert(key, value);
+                }
+            }
+        }
+        preserve_schema_defs(&mut branch, target_meta);
+    }
+
+    for (key, value) in union_props {
+        if let Some(existing) = properties.remove(&key) {
+            properties.insert(key, merge_property_all_of(existing, value));
+        } else {
+            properties.insert(key, value);
+        }
+    }
+
+    if !has_non_object_branch {
+        if let Some((first, rest)) = required_sets.split_first() {
+            let intersected: Vec<String> = first
+                .iter()
+                .filter(|key| rest.iter().all(|other| other.contains(*key)))
+                .cloned()
+                .collect();
+            append_required_unique(required, intersected);
+        }
+    }
+
+    if additional_properties.is_none() && all_forbid_additional {
+        *additional_properties = Some(Value::Bool(false));
+    }
+
+    if branch_hints.len() >= 2 {
+        let hint = format!("Accepted variants ({keyword}): {}", branch_hints.join(" | "));
+        merge_description(description, &hint);
+    }
+}
+
+fn preserve_schema_defs(branch: &mut Map<String, Value>, target_meta: &mut Map<String, Value>) {
+    for defs_key in ["$defs", "definitions"] {
+        if let Some(Value::Object(branch_defs)) = branch.remove(defs_key) {
+            let entry = target_meta
+                .entry(defs_key.to_owned())
+                .or_insert_with(|| Value::Object(Map::new()));
+            if let Some(target_defs) = entry.as_object_mut() {
+                for (name, def) in branch_defs {
+                    target_defs.entry(name).or_insert(def);
+                }
+            }
+        }
+    }
+}
+
+fn extract_required_keys(value: Option<&Value>) -> Vec<String> {
+    let mut keys = Vec::new();
+    if let Some(items) = value.and_then(Value::as_array) {
+        for item in items {
+            if let Some(key) = item.as_str().filter(|s| !s.is_empty()) {
+                if !keys.iter().any(|existing| existing == key) {
+                    keys.push(key.to_owned());
+                }
+            }
+        }
+    }
+    keys
+}
+
+fn append_required_unique(target: &mut Vec<String>, incoming: Vec<String>) {
+    for key in incoming {
+        if !target.contains(&key) {
+            target.push(key);
+        }
+    }
+}
+
+fn merge_description(target: &mut Option<String>, addition: &str) {
+    let addition = addition.trim();
+    if addition.is_empty() {
+        return;
+    }
+    match target {
+        None => *target = Some(addition.to_owned()),
+        Some(existing) => {
+            if !existing.contains(addition) {
+                existing.push('\n');
+                existing.push_str(addition);
+            }
+        }
+    }
+}
+
+fn branch_hint_summary(branch: &Map<String, Value>) -> Option<String> {
+    let label = branch
+        .get("title")
+        .and_then(Value::as_str)
+        .or_else(|| {
+            branch
+                .get("description")
+                .and_then(Value::as_str)
+                .and_then(|d| d.lines().next())
+        })
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            let mut truncated: String = s.chars().take(80).collect();
+            if s.chars().count() > 80 {
+                truncated.push_str("...");
+            }
+            truncated
+        });
+    let required = extract_required_keys(branch.get("required"));
+    if !required.is_empty() {
+        let req_text = required.join(", ");
+        return Some(match label {
+            Some(name) => format!("{name} (required: {req_text})"),
+            None => format!("required: {req_text}"),
+        });
+    }
+    if let Some(name) = label {
+        return Some(name);
+    }
+    let prop_keys: Vec<&str> = branch
+        .get("properties")
+        .and_then(Value::as_object)
+        .map(|props| props.keys().take(6).map(String::as_str).collect())
+        .unwrap_or_default();
+    if !prop_keys.is_empty() {
+        return Some(format!("properties: {}", prop_keys.join(", ")));
+    }
+    None
+}
+
+fn merge_property_all_of(existing: Value, incoming: Value) -> Value {
+    if existing == incoming {
+        return existing;
+    }
+    let (Some(left), Some(right)) = (existing.as_object(), incoming.as_object()) else {
+        return json!({"allOf": [existing, incoming]});
+    };
+    let mut merged = left.clone();
+    for (key, right_val) in right {
+        match merged.get(key) {
+            None => {
+                merged.insert(key.clone(), right_val.clone());
+            }
+            Some(left_val) if left_val == right_val => {}
+            Some(Value::Object(_)) if key == "properties" && right_val.is_object() => {
+                let mut merged_props = merged.remove("properties").unwrap().as_object().unwrap().clone();
+                for (prop_k, prop_v) in right_val.as_object().unwrap() {
+                    if let Some(existing_prop) = merged_props.remove(prop_k) {
+                        merged_props.insert(prop_k.clone(), merge_property_all_of(existing_prop, prop_v.clone()));
+                    } else {
+                        merged_props.insert(prop_k.clone(), prop_v.clone());
+                    }
+                }
+                merged.insert("properties".into(), Value::Object(merged_props));
+            }
+            Some(Value::Array(_)) if key == "required" && right_val.is_array() => {
+                let mut req = extract_required_keys(merged.get("required"));
+                append_required_unique(&mut req, extract_required_keys(Some(right_val)));
+                merged.insert(
+                    "required".into(),
+                    Value::Array(req.into_iter().map(Value::String).collect()),
+                );
+            }
+            Some(Value::String(left_desc)) if key == "description" && right_val.is_string() => {
+                let mut desc = Some(left_desc.clone());
+                merge_description(&mut desc, right_val.as_str().unwrap());
+                if let Some(d) = desc {
+                    merged.insert("description".into(), Value::String(d));
+                }
+            }
+            Some(_) => {
+                return json!({"allOf": [existing, incoming]});
+            }
+        }
+    }
+    Value::Object(merged)
+}
+
+fn try_merge_discrete_enum(left: &Value, right: &Value) -> Option<Value> {
+    let (Some(a), Some(b)) = (left.as_object(), right.as_object()) else {
+        return None;
+    };
+    const ALLOWED: &[&str] = &["type", "const", "enum", "description", "title"];
+    if !a.keys().all(|k| ALLOWED.contains(&k.as_str()))
+        || !b.keys().all(|k| ALLOWED.contains(&k.as_str()))
+    {
+        return None;
+    }
+    if a.get("type") != b.get("type") {
+        return None;
+    }
+    let collect_values = |map: &Map<String, Value>| -> Option<Vec<Value>> {
+        let mut vals = Vec::new();
+        if let Some(c) = map.get("const") {
+            vals.push(c.clone());
+        }
+        if let Some(arr) = map.get("enum").and_then(Value::as_array) {
+            vals.extend(arr.iter().cloned());
+        }
+        (!vals.is_empty()).then_some(vals)
+    };
+    let mut values = collect_values(a)?;
+    for value in collect_values(b)? {
+        if !values.contains(&value) {
+            values.push(value);
+        }
+    }
+    let mut out = Map::new();
+    if let Some(kind) = a.get("type") {
+        out.insert("type".into(), kind.clone());
+    }
+    out.insert("enum".into(), Value::Array(values));
+    let mut desc = a
+        .get("description")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    if let Some(b_desc) = b.get("description").and_then(Value::as_str) {
+        merge_description(&mut desc, b_desc);
+    }
+    if let Some(d) = desc {
+        out.insert("description".into(), Value::String(d));
+    }
+    Some(Value::Object(out))
+}
+
+fn merge_property_union(existing: Value, incoming: Value) -> Value {
+    if existing == incoming {
+        return existing;
+    }
+    if let Some(combined) = try_merge_discrete_enum(&existing, &incoming) {
+        return combined;
+    }
+    let mut variants = Vec::new();
+    let mut push_unique = |item: Value| {
+        if !variants.contains(&item) {
+            variants.push(item);
+        }
+    };
+    for schema in [existing, incoming] {
+        if let Some(obj) = schema.as_object() {
+            if obj.len() == 1 {
+                if let Some(arr) = obj.get("anyOf").and_then(Value::as_array) {
+                    for sub in arr {
+                        push_unique(sub.clone());
+                    }
+                    continue;
+                }
+            }
+        }
+        push_unique(schema);
+    }
+    if variants.len() == 1 {
+        variants.into_iter().next().unwrap()
+    } else {
+        json!({"anyOf": variants})
+    }
 }
 
 fn data_url(url: &str) -> std::result::Result<Option<(String, String)>, String> {

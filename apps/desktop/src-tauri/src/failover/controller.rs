@@ -691,7 +691,7 @@ fn route(provider: &SavedProvider) -> Result<ProxyRoute> {
         api_key,
         headers,
         models: provider_models(provider).into_iter().collect(),
-        default_model: provider.model.clone(),
+        default_model: provider.model.trim().to_owned(),
         proxy: crate::network_proxy::effective_proxy_for_provider(Some(provider.id.as_str())),
     })
 }
@@ -786,7 +786,8 @@ fn route_plan(dir: &Path, settings: &FailoverSettings) -> Result<(Vec<ProxyRoute
     let source_model = list_saved_providers_on_connection(&crate::app_db::open()?)?
         .into_iter()
         .find(|provider| provider.id == primary.id)
-        .map(|provider| provider.model);
+        .map(|provider| provider.model.trim().to_owned())
+        .filter(|model| !model.is_empty());
     Ok((
         queue_routes(settings)?,
         ProxyOptions {

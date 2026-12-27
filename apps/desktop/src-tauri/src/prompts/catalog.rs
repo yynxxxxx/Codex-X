@@ -160,6 +160,26 @@ fn prompt_display_meta(filename: &str) -> (String, String, String) {
             "按严重级别发现缺陷、回归、安全风险与测试缺口",
             "软件开发",
         )),
+        "software-development-architecture-plan.md" => Some((
+            "架构设计与实施规划",
+            "先摸清现状与约束，比较方案取舍并输出可执行计划再动手",
+            "软件开发",
+        )),
+        "software-development-token-saver.md" => Some((
+            "精简执行与省 Token",
+            "直奔目标、最小上下文读取与紧凑输出，减少无效往返",
+            "软件开发",
+        )),
+        "software-development-test-tdd.md" => Some((
+            "测试驱动与边界验证",
+            "先写复现/边界测试再实现修复，用真实测试结果验收",
+            "软件开发",
+        )),
+        "software-development-refactoring.md" => Some((
+            "安全重构与结构整理",
+            "保持外部行为不变，小步消除重复与耦合并控制回滚面",
+            "软件开发",
+        )),
         "writing-clarity-editor.md" => Some((
             "清晰表达与润色",
             "保留原意与事实，优化中文或英文的结构、语气和可读性",
@@ -173,6 +193,26 @@ fn prompt_display_meta(filename: &str) -> (String, String, String) {
         "writing-structured-draft.md" => Some((
             "结构化长文起草",
             "把零散材料整理为提纲清晰、论证连贯的完整初稿",
+            "写作辅助",
+        )),
+        "writing-release-notes.md" => Some((
+            "更新日志与发布说明",
+            "面向普通用户提炼可见变化与收益，去内部代码术语",
+            "写作辅助",
+        )),
+        "writing-de-ai-polish.md" => Some((
+            "去 AI 味自然改写",
+            "去除套话、翻译腔与机械排比，还原克制自然的人类表达",
+            "写作辅助",
+        )),
+        "writing-product-copy.md" => Some((
+            "产品文案与方案表达",
+            "用于介绍页、PRD、提案与合作沟通，突出价值与行动点",
+            "写作辅助",
+        )),
+        "writing-bilingual-translate.md" => Some((
+            "中英技术与内容翻译",
+            "忠实原意且表达地道，准确保留术语、代码与格式结构",
             "写作辅助",
         )),
         _ => None,
@@ -1176,6 +1216,65 @@ mod tests {
             prompt_display_meta("writing-technical-docs.md").2,
             "写作辅助"
         );
+
+        let expected = [
+            (
+                "software-development-architecture-plan.md",
+                "架构设计与实施规划",
+                "先摸清现状与约束，比较方案取舍并输出可执行计划再动手",
+                "软件开发",
+            ),
+            (
+                "software-development-token-saver.md",
+                "精简执行与省 Token",
+                "直奔目标、最小上下文读取与紧凑输出，减少无效往返",
+                "软件开发",
+            ),
+            (
+                "software-development-test-tdd.md",
+                "测试驱动与边界验证",
+                "先写复现/边界测试再实现修复，用真实测试结果验收",
+                "软件开发",
+            ),
+            (
+                "software-development-refactoring.md",
+                "安全重构与结构整理",
+                "保持外部行为不变，小步消除重复与耦合并控制回滚面",
+                "软件开发",
+            ),
+            (
+                "writing-release-notes.md",
+                "更新日志与发布说明",
+                "面向普通用户提炼可见变化与收益，去内部代码术语",
+                "写作辅助",
+            ),
+            (
+                "writing-de-ai-polish.md",
+                "去 AI 味自然改写",
+                "去除套话、翻译腔与机械排比，还原克制自然的人类表达",
+                "写作辅助",
+            ),
+            (
+                "writing-product-copy.md",
+                "产品文案与方案表达",
+                "用于介绍页、PRD、提案与合作沟通，突出价值与行动点",
+                "写作辅助",
+            ),
+            (
+                "writing-bilingual-translate.md",
+                "中英技术与内容翻译",
+                "忠实原意且表达地道，准确保留术语、代码与格式结构",
+                "写作辅助",
+            ),
+        ];
+
+        for (filename, title, subtitle, badge) in expected {
+            assert_eq!(
+                prompt_display_meta(filename),
+                (title.to_string(), subtitle.to_string(), badge.to_string()),
+                "metadata mismatch for {filename}"
+            );
+        }
     }
 
     #[test]
@@ -1184,6 +1283,47 @@ mod tests {
             .starts_with("github-software-development-debugging-"));
         assert!(stable_remote_prompt_id("writing-clarity-editor.md")
             .starts_with("github-writing-clarity-editor-"));
+
+        let expected_prefixes = [
+            (
+                "software-development-architecture-plan.md",
+                "github-software-development-architecture-plan-",
+            ),
+            (
+                "software-development-token-saver.md",
+                "github-software-development-token-saver-",
+            ),
+            (
+                "software-development-test-tdd.md",
+                "github-software-development-test-tdd-",
+            ),
+            (
+                "software-development-refactoring.md",
+                "github-software-development-refactoring-",
+            ),
+            ("writing-release-notes.md", "github-writing-release-notes-"),
+            ("writing-de-ai-polish.md", "github-writing-de-ai-polish-"),
+            ("writing-product-copy.md", "github-writing-product-copy-"),
+            (
+                "writing-bilingual-translate.md",
+                "github-writing-bilingual-translate-",
+            ),
+        ];
+
+        let mut ids = HashSet::new();
+        for (filename, prefix) in expected_prefixes {
+            let id = stable_remote_prompt_id(filename);
+            assert!(
+                id.starts_with(prefix),
+                "expected {id} to start with {prefix}"
+            );
+            assert_eq!(
+                id.len(),
+                prefix.len() + 8,
+                "expected 8-char hash suffix on {id}"
+            );
+            assert!(ids.insert(id), "duplicate remote prompt ID for {filename}");
+        }
     }
 
     #[test]

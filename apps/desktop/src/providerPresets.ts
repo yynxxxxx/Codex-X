@@ -7,9 +7,13 @@ export type ProviderPresetVariant = {
   labelEn: string;
   providerName: string;
   baseUrl: string;
+  upstreamApi?: "responses" | "chat_completions" | "anthropic_messages" | "gemini";
   models: readonly ProviderModelMapping[];
   note: string;
   noteEn: string;
+  actionLabel?: string;
+  actionLabelEn?: string;
+  actionUrl?: string;
 };
 
 export type ProviderPreset = ProviderPresetChoice & {
@@ -21,6 +25,16 @@ const model = (id: string, displayName: string, contextWindow: number | null): P
 const deepseekModels = [model("deepseek-v4-flash", "DeepSeek V4 Flash", 1048576), model("deepseek-v4-pro", "DeepSeek V4 Pro", 1048576)];
 const minimaxModels = [model("MiniMax-M4", "MiniMax M4", 1000000), model("MiniMax-M3", "MiniMax M3", 1000000), model("MiniMax-M2.7", "MiniMax M2.7", 204800)];
 const mimoModels = [model("mimo-v2.5-pro", "MiMo V2.5 Pro", 1048576), model("mimo-v2.5", "MiMo V2.5", 1048576)];
+const codecatGptModels = [
+  model("gpt-6.3-astra", "GPT-6.3 Astra", null),
+  model("gpt-6.2-astra", "GPT-6.2 Astra", null),
+  model("gpt-6.2-sol", "GPT-6.2 Sol", null),
+];
+const codecatClaudeModels = [
+  model("claude-opus-5-6", "Claude Opus 5.6", null),
+  model("claude-sonnet-5-6", "Claude Sonnet 5.6", null),
+  model("claude-opus-5-5", "Claude Opus 5.5", null),
+];
 
 // Reviewed against vendor documentation on 2026-09-09. Only native Responses
 // endpoints belong here; Chat/Anthropic-only plans need a separate adapter.
@@ -73,8 +87,55 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
   },
 ];
 
+export const SPONSORED_PROVIDER_PRESETS: readonly ProviderPreset[] = [
+  {
+    id: "codecat",
+    name: "Codecat AI",
+    brand: "codecat",
+    iconSrc: "/provider-logos/codecat.png",
+    subtitle: "多模型 API · 专享额度",
+    subtitleEn: "Multi-model API relay",
+    variants: [
+      {
+        id: "default",
+        label: "OpenAI / Codex (Responses)",
+        labelEn: "OpenAI / Codex (Responses)",
+        providerName: "Codecat AI",
+        baseUrl: "https://api.catgw.com/v1",
+        upstreamApi: "responses",
+        models: codecatGptModels,
+        note: "一站式多模型平台，满血不降智，注册最高可领 ¥6。API 专属域名，调用不依赖官网可用性。",
+        noteEn: "One-stop multi-model API platform — full-strength models, up to ¥6 signup bonus. Dedicated API endpoint independent of website availability.",
+        actionLabel: "获取 API Key",
+        actionLabelEn: "Get API Key",
+        actionUrl: "https://codecat.fun/register?aff=CODEXXAPP",
+      },
+      {
+        id: "claude",
+        label: "Claude (Messages)",
+        labelEn: "Claude (Messages)",
+        providerName: "Codecat AI (Claude)",
+        baseUrl: "https://api.catgw.com/v1",
+        upstreamApi: "anthropic_messages",
+        models: codecatClaudeModels,
+        note: "一站式多模型平台，满血不降智，注册最高可领 ¥6。使用 Claude Messages 协议时需在设置中开启本地路由转换。",
+        noteEn: "One-stop multi-model API platform — full-strength models, up to ¥6 signup bonus. Enable the local router in Settings for Claude Messages.",
+        actionLabel: "获取 API Key",
+        actionLabelEn: "Get API Key",
+        actionUrl: "https://codecat.fun/register?aff=CODEXXAPP",
+      },
+    ],
+    sources: ["https://codecat.fun/register?aff=CODEXXAPP"],
+  },
+];
+
+export const ALL_PROVIDER_PRESETS: readonly ProviderPreset[] = [
+  ...PROVIDER_PRESETS,
+  ...SPONSORED_PROVIDER_PRESETS,
+];
+
 export function getProviderPreset(id: string): ProviderPreset | undefined {
-  return PROVIDER_PRESETS.find((preset) => preset.id === id);
+  return ALL_PROVIDER_PRESETS.find((preset) => preset.id === id);
 }
 
 export function getProviderPresetVariant(presetId: string, variantId: string): ProviderPresetVariant | undefined {
@@ -93,6 +154,7 @@ export function createPresetProvider(presetId: string, variantId: string, inheri
     apiKey: "",
     tomlConfig: inheritedToml,
     wireApi: "responses",
+    upstreamApi: variant.upstreamApi ?? "responses",
     requiresOpenaiAuth: false,
     modelMappings: variant.models.map((entry) => ({ ...entry })),
   };

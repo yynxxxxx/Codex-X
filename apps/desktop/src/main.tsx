@@ -3926,6 +3926,7 @@ function App() {
                 selectedPresetVariantId={selectedPresetVariantId}
                 onPresetSelect={(id) => applyProviderPreset(id, "")}
                 onPresetVariantSelect={(id) => applyProviderPreset(selectedPresetId, id)}
+                onOpenExternalUrl={openExternalUrl}
                 officialProfileIsDefault={editingOfficialProfileId === defaultOfficialProfileId}
                 canLoadCurrentOfficial={Boolean(state.isOfficialProvider)}
                 providerRows={providerPageRows}

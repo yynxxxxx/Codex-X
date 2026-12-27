@@ -1294,3 +1294,358 @@ fn startup_status_write_failure_keeps_the_attached_listener_alive() {
     assert!(std::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, fixture.port)).is_ok());
     stop(&fixture);
 }
+
+struct MockUpstream {
+    url: String,
+    calls: Arc<Mutex<Vec<(String, serde_json::Value)>>>,
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl MockUpstream {
+    fn start(
+        handler: impl Fn(&str, &serde_json::Value) -> (u16, String) + Send + 'static,
+    ) -> Self {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let observed = Arc::clone(&calls);
+        let stopping = Arc::clone(&stop);
+        let thread = std::thread::spawn(move || {
+            while !stopping.load(Ordering::Acquire) {
+                let (mut stream, _) = match listener.accept() {
+                    Ok(connection) => connection,
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                        continue;
+                    }
+                    Err(err) => panic!("mock upstream accept: {err}"),
+                };
+                stream.set_nonblocking(false).unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(3)))
+                    .unwrap();
+                stream
+                    .set_write_timeout(Some(Duration::from_secs(3)))
+                    .unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                let target = line.split_whitespace().nth(1).unwrap_or("/").to_owned();
+                let mut content_length = 0usize;
+                loop {
+                    line.clear();
+                    reader.read_line(&mut line).unwrap();
+                    if line == "\r\n" {
+                        break;
+                    }
+                    if let Some((name, val)) = line.split_once(':') {
+                        if name.eq_ignore_ascii_case("content-length") {
+                            content_length = val.trim().parse().unwrap_or(0);
+                        }
+                    }
+                }
+                let mut body = vec![0u8; content_length];
+                reader.read_exact(&mut body).unwrap();
+                let parsed: serde_json::Value =
+                    serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null);
+                observed
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push((target.clone(), parsed.clone()));
+                let (status, reply) = handler(&target, &parsed);
+                write!(
+                    stream,
+                    "HTTP/1.1 {status} Mock\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                    reply.len()
+                )
+                .unwrap();
+            }
+        });
+        Self {
+            url,
+            calls,
+            stop,
+            thread: Some(thread),
+        }
+    }
+
+    fn calls(&self) -> Vec<(String, serde_json::Value)> {
+        self.calls.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
+
+impl Drop for MockUpstream {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(handle) = self.thread.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+#[test]
+fn end_to_end_claude_to_deepseek_failover_rewrites_model_to_backup_default() {
+    use crate::providers::model_catalog::ProviderModelMapping;
+    let _guard = crate::app_db::test_db_guard();
+    let mut fixture = Fixture::new();
+
+    let codecat_mock = MockUpstream::start(|_, _| {
+        (
+            503,
+            r#"{"type":"error","error":{"type":"overloaded_error","message":"Codecat overloaded"}}"#
+                .into(),
+        )
+    });
+    let deepseek_mock = MockUpstream::start(|_, body| {
+        let model = body.get("model").and_then(|v| v.as_str()).unwrap_or("");
+        if matches!(model, "deepseek-v4-pro" | "deepseek-v4-flash") {
+            (
+                200,
+                serde_json::json!({
+                    "id": "chatcmpl_ds_1",
+                    "model": model,
+                    "choices": [{
+                        "message": {"role": "assistant", "content": "deepseek ok"},
+                        "finish_reason": "stop"
+                    }],
+                    "usage": {"prompt_tokens": 5, "completion_tokens": 3}
+                })
+                .to_string(),
+            )
+        } else {
+            (
+                400,
+                serde_json::json!({
+                    "error": {
+                        "message": format!(
+                            "The supported API model names are deepseek-flash, deepseek-v4-pro, but you passed {model}."
+                        )
+                    }
+                })
+                .to_string(),
+            )
+        }
+    });
+    let openai_mock = MockUpstream::start(|_, _| {
+        (
+            200,
+            r#"{"id":"resp_openai","object":"response","status":"completed","output":[]}"#.into(),
+        )
+    });
+
+    fixture.providers[0].provider_name = "Codecat Claude".into();
+    fixture.providers[0].base_url = format!("{}/v1", codecat_mock.url);
+    fixture.providers[0].upstream_api = Some("anthropic_messages".into());
+    fixture.providers[0].model = "claude-sonnet-4-6".into();
+    fixture.providers[0].model_mappings = vec![
+        ProviderModelMapping {
+            model: "claude-sonnet-4-6".into(),
+            display_name: "Claude Sonnet 4.6".into(),
+            context_window: None,
+        },
+        ProviderModelMapping {
+            model: "claude-opus-5-6".into(),
+            display_name: "Claude Opus 5.6".into(),
+            context_window: None,
+        },
+    ];
+    fixture.providers[0] =
+        crate::providers::save_provider_inner(fixture.providers[0].clone()).unwrap();
+
+    fixture.providers[1].provider_name = "DeepSeek".into();
+    fixture.providers[1].base_url = format!("{}/v1", deepseek_mock.url);
+    fixture.providers[1].upstream_api = Some("chat_completions".into());
+    fixture.providers[1].model = "deepseek-v4-pro".into();
+    fixture.providers[1].model_mappings = vec![
+        ProviderModelMapping {
+            model: "deepseek-v4-pro".into(),
+            display_name: "DeepSeek V4 Pro".into(),
+            context_window: None,
+        },
+        ProviderModelMapping {
+            model: "deepseek-v4-flash".into(),
+            display_name: "DeepSeek V4 Flash".into(),
+            context_window: None,
+        },
+    ];
+    fixture.providers[1] =
+        crate::providers::save_provider_inner(fixture.providers[1].clone()).unwrap();
+
+    fixture.providers[2].provider_name = "OpenAI Backup".into();
+    fixture.providers[2].base_url = format!("{}/v1", openai_mock.url);
+    fixture.providers[2].upstream_api = Some("responses".into());
+    fixture.providers[2].model = "gpt-5.4".into();
+    fixture.providers[2] =
+        crate::providers::save_provider_inner(fixture.providers[2].clone()).unwrap();
+
+    let mut settings = fixture.settings();
+    settings.provider_ids = vec![
+        fixture.providers[0].id.clone(),
+        fixture.providers[1].id.clone(),
+        fixture.providers[2].id.clone(),
+    ];
+    settings.tuning.circuit_failure_threshold = 1;
+    let status = save_settings(fixture.scope(), settings).unwrap();
+    assert!(status.running && status.takeover_active && status.auto_failover_active);
+
+    let token = load_record(&fixture.dir)
+        .unwrap()
+        .journals
+        .last()
+        .unwrap()
+        .token
+        .clone();
+    let http = reqwest::blocking::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+    let response = http
+        .post(format!("http://127.0.0.1:{}/v1/responses", fixture.port))
+        .header("Authorization", format!("Bearer {token}"))
+        .header("Content-Type", "application/json")
+        .body(
+            serde_json::json!({
+                "model": "claude-opus-5-6",
+                "input": "hello",
+                "stream": false
+            })
+            .to_string(),
+        )
+        .send()
+        .unwrap();
+    assert_eq!(response.status().as_u16(), 200);
+    let body: serde_json::Value = serde_json::from_str(&response.text().unwrap()).unwrap();
+    assert_eq!(body["model"], "deepseek-v4-pro");
+    assert_eq!(body["output"][0]["content"][0]["text"], "deepseek ok");
+
+    let claude_calls = codecat_mock.calls();
+    assert_eq!(claude_calls.len(), 1);
+    assert_eq!(claude_calls[0].0, "/v1/messages");
+    assert_eq!(claude_calls[0].1["model"], "claude-opus-5-6");
+
+    let deepseek_calls = deepseek_mock.calls();
+    assert_eq!(deepseek_calls.len(), 1);
+    assert_eq!(deepseek_calls[0].0, "/v1/chat/completions");
+    assert_eq!(deepseek_calls[0].1["model"], "deepseek-v4-pro");
+
+    assert!(openai_mock.calls().is_empty());
+}
+
+#[test]
+fn end_to_end_anthropic_400_and_local_conversion_error_do_not_fail_over_to_openai() {
+    let _guard = crate::app_db::test_db_guard();
+    let mut fixture = Fixture::new();
+
+    let codecat_mock = MockUpstream::start(|_, _| {
+        (
+            400,
+            r#"{"type":"error","error":{"type":"invalid_request_error","message":"claude-opus-5-6 does not support thinking.budget_tokens; omit it"}}"#
+                .into(),
+        )
+    });
+    let deepseek_mock = MockUpstream::start(|_, _| (200, "{}".into()));
+    let openai_mock = MockUpstream::start(|_, _| {
+        (
+            200,
+            r#"{"id":"resp_openai","object":"response","status":"completed","output":[]}"#.into(),
+        )
+    });
+
+    fixture.providers[0].provider_name = "Codecat Claude".into();
+    fixture.providers[0].base_url = format!("{}/v1", codecat_mock.url);
+    fixture.providers[0].upstream_api = Some("anthropic_messages".into());
+    fixture.providers[0].model = "claude-opus-5-6".into();
+    fixture.providers[0] =
+        crate::providers::save_provider_inner(fixture.providers[0].clone()).unwrap();
+
+    fixture.providers[1].provider_name = "DeepSeek".into();
+    fixture.providers[1].base_url = format!("{}/v1", deepseek_mock.url);
+    fixture.providers[1].upstream_api = Some("chat_completions".into());
+    fixture.providers[1].model = "deepseek-v4-pro".into();
+    fixture.providers[1] =
+        crate::providers::save_provider_inner(fixture.providers[1].clone()).unwrap();
+
+    fixture.providers[2].provider_name = "OpenAI".into();
+    fixture.providers[2].base_url = format!("{}/v1", openai_mock.url);
+    fixture.providers[2].upstream_api = Some("responses".into());
+    fixture.providers[2].model = "gpt-5.4".into();
+    fixture.providers[2] =
+        crate::providers::save_provider_inner(fixture.providers[2].clone()).unwrap();
+
+    let mut settings = fixture.settings();
+    settings.provider_ids = vec![
+        fixture.providers[0].id.clone(),
+        fixture.providers[1].id.clone(),
+        fixture.providers[2].id.clone(),
+    ];
+    settings.tuning.circuit_failure_threshold = 1;
+    save_settings(fixture.scope(), settings).unwrap();
+
+    let token = load_record(&fixture.dir)
+        .unwrap()
+        .journals
+        .last()
+        .unwrap()
+        .token
+        .clone();
+    let http = reqwest::blocking::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+
+    // 1. Upstream HTTP 400 invalid_request_error returns 400 directly without
+    // tripping Codecat's circuit breaker or failing over to DeepSeek/OpenAI.
+    let resp_400 = http
+        .post(format!("http://127.0.0.1:{}/v1/responses", fixture.port))
+        .header("Authorization", format!("Bearer {token}"))
+        .header("Content-Type", "application/json")
+        .body(
+            serde_json::json!({
+                "model": "claude-opus-5-6",
+                "input": "hello",
+                "stream": false
+            })
+            .to_string(),
+        )
+        .send()
+        .unwrap();
+    assert_eq!(resp_400.status().as_u16(), 400);
+    assert!(resp_400.text().unwrap().contains("thinking.budget_tokens"));
+    assert_eq!(codecat_mock.calls().len(), 1);
+    assert!(deepseek_mock.calls().is_empty());
+    assert!(openai_mock.calls().is_empty());
+
+    // 2. Deterministic local protocol conversion error on the healthy primary
+    // returns 400 directly instead of silently bouncing to OpenAI.
+    let resp_local_400 = http
+        .post(format!("http://127.0.0.1:{}/v1/responses", fixture.port))
+        .header("Authorization", format!("Bearer {token}"))
+        .header("Content-Type", "application/json")
+        .body(
+            serde_json::json!({
+                "model": "claude-opus-5-6",
+                "input": "hello",
+                "text": {"verbosity": "medium"},
+                "stream": false
+            })
+            .to_string(),
+        )
+        .send()
+        .unwrap();
+    assert_eq!(resp_local_400.status().as_u16(), 400);
+    assert!(resp_local_400.text().unwrap().contains("text.verbosity"));
+    assert_eq!(codecat_mock.calls().len(), 1);
+    assert!(deepseek_mock.calls().is_empty());
+    assert!(openai_mock.calls().is_empty());
+
+    let status = get_status(fixture.scope()).unwrap();
+    assert_eq!(status.runtime.failover_count, 0);
+    assert_eq!(status.runtime.providers[0].state, "closed");
+    assert_eq!(status.runtime.providers[0].failed_requests, 0);
+}

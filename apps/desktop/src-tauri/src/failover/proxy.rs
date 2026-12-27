@@ -1629,15 +1629,25 @@ fn bridge_buffered(
         }
         return Ok(response);
     }
-    let body: Value = serde_json::from_slice(&response.bytes)
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "上游响应不是有效的 JSON"))?;
     if response.status >= 300 {
-        let message = protocol::error_message(&body).unwrap_or_else(|| body.to_string());
+        let message = serde_json::from_slice::<Value>(&response.bytes)
+            .ok()
+            .map(|body| protocol::error_message(&body).unwrap_or_else(|| body.to_string()))
+            .unwrap_or_else(|| {
+                let text = String::from_utf8_lossy(&response.bytes).trim().to_owned();
+                if text.is_empty() {
+                    format!("上游返回 HTTP {}", response.status)
+                } else {
+                    text
+                }
+            });
         response.bytes = serde_json::to_vec(
             &json!({"error":{"type":"upstream_error","code":"upstream_error","message":message}}),
         )
         .unwrap_or_default();
     } else {
+        let body: Value = serde_json::from_slice(&response.bytes)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "上游响应不是有效的 JSON"))?;
         let body =
             protocol::convert_response(route.protocol, &body, &prepared.context, &prepared.model)
                 .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
@@ -1878,6 +1888,61 @@ fn set_selection(
     }
 }
 
+fn route_supports_model(route: &ProxyRoute, requested_model: &str) -> bool {
+    if route.official.is_some() {
+        return true;
+    }
+    let default = route.default_model.trim();
+    if default.is_empty() && route.models.is_empty() {
+        return true;
+    }
+    (!default.is_empty() && default == requested_model)
+        || route.models.contains(requested_model)
+        || route
+            .models
+            .iter()
+            .any(|model| model.trim() == requested_model)
+}
+
+fn resolve_route_model<'a>(
+    route: &'a ProxyRoute,
+    index: usize,
+    requested_model: &'a str,
+    automatic: bool,
+    primary_only: bool,
+    source_model: Option<&str>,
+) -> (&'a str, bool) {
+    let default = route.default_model.trim();
+    if route.official.is_some() || default.is_empty() {
+        return (requested_model, false);
+    }
+    if route_supports_model(route, requested_model) {
+        return (requested_model, false);
+    }
+    if index > 0 {
+        // Failover backup target: this is a different provider whose configured
+        // model / modelMappings do not include `requested_model`. Rewrite to
+        // the backup's configured default model before protocol conversion so
+        // vendor-specific model names (e.g. `claude-opus-5-6`) are not sent to
+        // an incompatible backup (e.g. DeepSeek).
+        if automatic && !primary_only {
+            return (default, true);
+        }
+        return (requested_model, false);
+    }
+    // Primary target (`index == 0`): preserve the user's explicit model choice
+    // on the active provider (e.g. switching models within Codecat or an OpenAI
+    // relay in Codex Desktop). Only rewrite when the incoming model matches a
+    // prior failover `source_model` from another provider (e.g. P1 recovering).
+    if automatic
+        && !primary_only
+        && source_model.map(str::trim) == Some(requested_model)
+    {
+        return (default, true);
+    }
+    (requested_model, false)
+}
+
 fn fail_request(shared: &Shared) {
     let mut stats = lock(&shared.statistics);
     stats.failure_count = stats.failure_count.saturating_add(1);
@@ -1965,15 +2030,6 @@ fn handle_request(mut request: Request, shared: &Arc<Shared>) {
         return;
     }
     let automatic = config.options.auto_failover_enabled && !official;
-    let uses_default_model = automatic
-        && !data.primary_only
-        && data.model.as_deref().is_some_and(|model| {
-            config.options.source_model.as_deref() == Some(model)
-                || config
-                    .routes
-                    .first()
-                    .is_some_and(|route| route.default_model == model)
-        });
     let max_attempts = if automatic {
         config.options.tuning.max_retries.saturating_add(1) as usize
     } else {
@@ -1996,39 +2052,90 @@ fn handle_request(mut request: Request, shared: &Arc<Shared>) {
         if index > 0 && (!automatic || data.primary_only) {
             break;
         }
-        let prepared = match if data.model.is_none() {
-            Ok(protocol::PreparedRequest {
-                bytes: data.bytes.clone(),
-                context: protocol::ToolContext::default(),
-                model: String::new(),
-            })
-        } else if uses_default_model
-            && !route.default_model.is_empty()
-            && data.model.as_deref() != Some(route.default_model.as_str())
+        let Some(mut permit) = Permit::acquire(&breakers, route, automatic) else {
+            let mut stats = lock(&shared.statistics);
+            push_event(
+                &mut stats,
+                route,
+                "skipped",
+                None,
+                0,
+                Some("熔断冷却中，已自动跳过".into()),
+            );
+            continue;
+        };
+        let (prepared, model_rewritten) = match if let Some(requested_model) = data.model.as_deref()
         {
-            // Only explicit default aliases may follow a supplier's own
-            // default. Preserve manually selected models and opaque state.
-            let mut body: Value = serde_json::from_slice(&data.bytes).expect("validated request");
-            body["model"] = json!(route.default_model);
-            protocol::prepare(
-                route.protocol,
-                &serde_json::to_vec(&body).expect("JSON value"),
-                data.suffix == "responses/compact",
-            )
+            let (target_model, rewritten) = resolve_route_model(
+                route,
+                index,
+                requested_model,
+                automatic,
+                data.primary_only,
+                config.options.source_model.as_deref(),
+            );
+            if rewritten {
+                let mut body: Value =
+                    serde_json::from_slice(&data.bytes).expect("validated request");
+                body["model"] = json!(target_model);
+                protocol::prepare(
+                    route.protocol,
+                    &serde_json::to_vec(&body).expect("JSON value"),
+                    data.suffix == "responses/compact",
+                )
+                .map(|prepared| (prepared, true))
+            } else {
+                protocol::prepare(
+                    route.protocol,
+                    &data.bytes,
+                    data.suffix == "responses/compact",
+                )
+                .map(|prepared| (prepared, false))
+            }
         } else {
-            protocol::prepare(
-                route.protocol,
-                &data.bytes,
-                data.suffix == "responses/compact",
-            )
+            Ok((
+                protocol::PreparedRequest {
+                    bytes: data.bytes.clone(),
+                    context: protocol::ToolContext::default(),
+                    model: String::new(),
+                },
+                false,
+            ))
         } {
-            Ok(prepared) => prepared,
+            Ok(result) => result,
             Err(message) => {
+                // Local protocol/schema validation rejection is a deterministic
+                // client/request error (HTTP 400), never an upstream outage.
+                // Dropping `permit` releases any HalfOpen probe neutrally
+                // without incrementing provider-failure counters.
+                //
+                // When the healthy primary provider (`index == 0`) rejects a
+                // request locally, return HTTP 400 directly instead of silently
+                // bouncing the user's session to an unrelated backup vendor.
+                // When already failing over (`index > 0`), skip incompatible
+                // backups so a later compatible backup can still serve traffic.
+                {
+                    let mut stats = lock(&shared.statistics);
+                    push_event(
+                        &mut stats,
+                        route,
+                        if index == 0 {
+                            "client_error"
+                        } else {
+                            "skipped"
+                        },
+                        Some(400),
+                        0,
+                        Some(format!("协议转换不兼容：{message}")),
+                    );
+                }
                 last_conversion_error = Some(message);
-                if automatic && !data.primary_only && index + 1 < config.routes.len() {
+                if index > 0 && automatic && !data.primary_only && index + 1 < config.routes.len() {
                     continue;
                 }
-                if attempted == 0 && last_response.is_none() && last_bridge_error.is_none() {
+                if index == 0
+                    || (attempted == 0 && last_response.is_none() && last_bridge_error.is_none())
+                {
                     fail_request(shared);
                     respond_error(
                         request,
@@ -2042,19 +2149,16 @@ fn handle_request(mut request: Request, shared: &Arc<Shared>) {
                 continue;
             }
         };
+        let sync_selection_model = model_rewritten
+            || (automatic
+                && !data.primary_only
+                && config
+                    .options
+                    .source_model
+                    .as_deref()
+                    .map(str::trim)
+                    .is_some_and(|src| !src.is_empty() && !route_supports_model(route, src)));
         let attempted_model = data.model.as_ref().map(|_| prepared.model.clone());
-        let Some(mut permit) = Permit::acquire(&breakers, route, automatic) else {
-            let mut stats = lock(&shared.statistics);
-            push_event(
-                &mut stats,
-                route,
-                "skipped",
-                None,
-                0,
-                Some("熔断冷却中，已自动跳过".into()),
-            );
-            continue;
-        };
         attempted += 1;
         let attempt_started = Instant::now();
         let response = match request_upstream(
@@ -2161,7 +2265,7 @@ fn handle_request(mut request: Request, shared: &Arc<Shared>) {
                         index,
                         status,
                         attempted_model.as_deref(),
-                        uses_default_model,
+                        sync_selection_model,
                         attempt_started.elapsed().as_millis() as u64,
                     );
                     respond_buffered(request, response);
@@ -2264,7 +2368,7 @@ fn handle_request(mut request: Request, shared: &Arc<Shared>) {
                 index,
                 status,
                 attempted_model.as_deref(),
-                uses_default_model,
+                sync_selection_model,
                 attempt_started.elapsed().as_millis() as u64,
             );
             match stream_response(request, status, headers, &first[..count], reader) {
@@ -2321,7 +2425,7 @@ fn handle_request(mut request: Request, shared: &Arc<Shared>) {
                     index,
                     status,
                     attempted_model.as_deref(),
-                    uses_default_model,
+                    sync_selection_model,
                     attempt_started.elapsed().as_millis() as u64,
                 );
                 respond_buffered(request, response);
@@ -4118,5 +4222,363 @@ mod tests {
         assert_eq!(snapshot.recent_events[1].provider_id, "primary");
         assert_eq!(snapshot.recent_events[1].outcome, "error");
         assert_eq!(snapshot.recent_events[1].status, Some(503));
+    }
+
+    #[test]
+    fn failover_from_claude_to_deepseek_rewrites_unsupported_model_before_conversion() {
+        let claude = Upstream::json(
+            503,
+            r#"{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#,
+        );
+        let deepseek = Upstream::serve(|stream| {
+            let reply = r#"{"id":"ds_1","model":"deepseek-v4-pro","choices":[{"message":{"content":"deepseek reply"},"finish_reason":"stop"}],"usage":{"prompt_tokens":4,"completion_tokens":6}}"#;
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                reply.len()
+            )
+            .unwrap();
+        });
+        let mut primary = route("codecat", &claude, "claude-key");
+        primary.protocol = UpstreamApi::AnthropicMessages;
+        primary.default_model = "claude-sonnet-4-6".into();
+        primary.models = HashSet::from([
+            "claude-sonnet-4-6".to_string(),
+            "claude-opus-5-6".to_string(),
+        ]);
+        let mut backup = route("deepseek", &deepseek, "deepseek-key");
+        backup.protocol = UpstreamApi::ChatCompletions;
+        backup.default_model = "deepseek-v4-pro".into();
+        backup.models = HashSet::from([
+            "deepseek-v4-pro".to_string(),
+            "deepseek-v4-flash".to_string(),
+        ]);
+        let proxy = ProxyHandle::start(
+            "127.0.0.1".parse().unwrap(),
+            0,
+            TOKEN.into(),
+            vec![primary, backup],
+            ProxyOptions {
+                source_model: Some("claude-sonnet-4-6".into()),
+                auto_failover_enabled: true,
+                tuning: RoutingTuning {
+                    circuit_failure_threshold: 1,
+                    ..Default::default()
+                },
+            },
+        )
+        .unwrap();
+        let selected = Arc::new(Mutex::new(Vec::new()));
+        let observed = Arc::clone(&selected);
+        proxy.set_selection_callback(Arc::new(move |event| lock(&observed).push(event)));
+
+        // User explicitly picked `claude-opus-5-6` in Codex Desktop even though
+        // Codecat's saved default is `claude-sonnet-4-6`.
+        let body = serde_json::to_vec(&json!({
+            "model": "claude-opus-5-6",
+            "input": "hello",
+            "stream": false
+        }))
+        .unwrap();
+        let response = request(&proxy, &body);
+        assert_eq!(response.status(), 200);
+        let parsed: Value = serde_json::from_str(&response.into_string().unwrap()).unwrap();
+        assert_eq!(parsed["model"], "deepseek-v4-pro");
+        assert_eq!(parsed["output"][0]["content"][0]["text"], "deepseek reply");
+
+        let claude_seen = &claude.observed()[0];
+        assert_eq!(claude_seen.target, "/v1/messages");
+        let claude_json: Value = serde_json::from_slice(&claude_seen.body).unwrap();
+        assert_eq!(claude_json["model"], "claude-opus-5-6");
+
+        let deepseek_seen = &deepseek.observed()[0];
+        assert_eq!(deepseek_seen.target, "/v1/chat/completions");
+        let deepseek_json: Value = serde_json::from_slice(&deepseek_seen.body).unwrap();
+        assert_eq!(deepseek_json["model"], "deepseek-v4-pro");
+
+        let events = lock(&selected).clone();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].provider_id, "deepseek");
+        assert_eq!(events[0].model.as_deref(), Some("deepseek-v4-pro"));
+
+        // While Codecat's circuit is open, subsequent turns from the same
+        // thread still carrying `claude-opus-5-6` also rewrite to DeepSeek's default.
+        let second = request(&proxy, &body);
+        assert_eq!(second.status(), 200);
+        assert_eq!(claude.observed().len(), 1);
+        assert_eq!(deepseek.observed().len(), 2);
+        let second_ds_json: Value = serde_json::from_slice(&deepseek.observed()[1].body).unwrap();
+        assert_eq!(second_ds_json["model"], "deepseek-v4-pro");
+        proxy.shutdown();
+    }
+
+    #[test]
+    fn failover_preserves_supported_backup_model_empty_default_and_primary_user_choice() {
+        // 1. Backup explicitly lists requested model in `models` (`modelMappings`) -> preserve it.
+        let primary_down = Upstream::json(503, r#"{"error":{"message":"down"}}"#);
+        let backup_claude = Upstream::json(
+            200,
+            r#"{"id":"anth_ok","model":"claude-opus-5-6","type":"message","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}"#,
+        );
+        let mut p1 = route("codecat-a", &primary_down, "k1");
+        p1.protocol = UpstreamApi::AnthropicMessages;
+        p1.default_model = "claude-sonnet-4-6".into();
+        p1.models = HashSet::from([
+            "claude-sonnet-4-6".to_string(),
+            "claude-opus-5-6".to_string(),
+        ]);
+        let mut p2 = route("codecat-b", &backup_claude, "k2");
+        p2.protocol = UpstreamApi::AnthropicMessages;
+        p2.default_model = "claude-sonnet-4-6".into();
+        p2.models = HashSet::from([
+            "claude-sonnet-4-6".to_string(),
+            "claude-opus-5-6".to_string(),
+        ]);
+        let proxy = start(vec![p1, p2]);
+        let body = serde_json::to_vec(&json!({
+            "model": "claude-opus-5-6",
+            "input": "hello",
+            "stream": false
+        }))
+        .unwrap();
+        assert_eq!(request(&proxy, &body).status(), 200);
+        let backup_json: Value = serde_json::from_slice(&backup_claude.observed()[0].body).unwrap();
+        assert_eq!(backup_json["model"], "claude-opus-5-6");
+        proxy.shutdown();
+
+        // 2. Backup with empty `default_model` preserves requested model without writing "".
+        let p_down2 = Upstream::json(503, "down");
+        let backup_empty = Upstream::json(200, r#"{"id":"resp_empty_default","status":"completed"}"#);
+        let mut b_empty = route("empty-default", &backup_empty, "k2");
+        b_empty.default_model.clear();
+        b_empty.models.clear();
+        let proxy = start(vec![route("primary", &p_down2, "k1"), b_empty]);
+        assert_eq!(request(&proxy, &body).status(), 200);
+        let seen_empty: Value = serde_json::from_slice(&backup_empty.observed()[0].body).unwrap();
+        assert_eq!(seen_empty["model"], "claude-opus-5-6");
+        proxy.shutdown();
+
+        // 3. Responses backup with a different configured default rewrites incompatible Claude model.
+        let p_down3 = Upstream::json(503, "down");
+        let backup_openai = Upstream::json(200, r#"{"id":"resp_oai","status":"completed"}"#);
+        let mut p_claude = route("claude-primary", &p_down3, "k1");
+        p_claude.protocol = UpstreamApi::AnthropicMessages;
+        p_claude.default_model = "claude-opus-5-6".into();
+        p_claude.models = HashSet::from(["claude-opus-5-6".to_string()]);
+        let mut b_openai = route("openai-backup", &backup_openai, "k2");
+        b_openai.default_model = "gpt-5.4".into();
+        b_openai.models = HashSet::from(["gpt-5.4".to_string()]);
+        let proxy = start(vec![p_claude, b_openai]);
+        assert_eq!(request(&proxy, &body).status(), 200);
+        let seen_oai: Value = serde_json::from_slice(&backup_openai.observed()[0].body).unwrap();
+        assert_eq!(seen_oai["model"], "gpt-5.4");
+        proxy.shutdown();
+
+        // 4. Primary preserves an explicit user model not listed in `default_model` or `models`.
+        let primary_ok = Upstream::json(200, r#"{"id":"resp_custom_model","status":"completed"}"#);
+        let mut relay = route("relay", &primary_ok, "k1");
+        relay.default_model = "gpt-5.4".into();
+        relay.models = HashSet::from(["gpt-5.4".to_string()]);
+        let proxy = ProxyHandle::start(
+            "127.0.0.1".parse().unwrap(),
+            0,
+            TOKEN.into(),
+            vec![relay],
+            ProxyOptions {
+                source_model: Some("gpt-5.4".into()),
+                auto_failover_enabled: true,
+                tuning: RoutingTuning::default(),
+            },
+        )
+        .unwrap();
+        let custom_body = serde_json::to_vec(&json!({
+            "model": "o3-mini",
+            "input": "hello",
+            "stream": false
+        }))
+        .unwrap();
+        assert_eq!(request(&proxy, &custom_body).status(), 200);
+        let seen_primary: Value = serde_json::from_slice(&primary_ok.observed()[0].body).unwrap();
+        assert_eq!(seen_primary["model"], "o3-mini");
+        proxy.shutdown();
+    }
+
+    #[test]
+    fn primary_recovery_rewrites_prior_failover_source_model_back_to_primary_default() {
+        let claude = Upstream::json(
+            200,
+            r#"{"id":"anth_rec","model":"claude-opus-5-6","type":"message","content":[{"type":"text","text":"claude recovered"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":2}}"#,
+        );
+        let deepseek = Upstream::json(200, "{}");
+        let mut primary = route("codecat", &claude, "k1");
+        primary.protocol = UpstreamApi::AnthropicMessages;
+        primary.default_model = "claude-opus-5-6".into();
+        primary.models = HashSet::from([
+            "claude-opus-5-6".to_string(),
+            "claude-sonnet-4-6".to_string(),
+        ]);
+        let mut backup = route("deepseek", &deepseek, "k2");
+        backup.protocol = UpstreamApi::ChatCompletions;
+        backup.default_model = "deepseek-v4-pro".into();
+        backup.models = HashSet::from(["deepseek-v4-pro".to_string()]);
+        let proxy = ProxyHandle::start(
+            "127.0.0.1".parse().unwrap(),
+            0,
+            TOKEN.into(),
+            vec![primary, backup],
+            ProxyOptions {
+                // Prior failover wrote DeepSeek's default model into config.toml.
+                source_model: Some("deepseek-v4-pro".into()),
+                auto_failover_enabled: true,
+                tuning: RoutingTuning::default(),
+            },
+        )
+        .unwrap();
+        let selected = Arc::new(Mutex::new(Vec::new()));
+        let observed = Arc::clone(&selected);
+        proxy.set_selection_callback(Arc::new(move |event| lock(&observed).push(event)));
+
+        let body = serde_json::to_vec(&json!({
+            "model": "deepseek-v4-pro",
+            "input": "hello",
+            "stream": false
+        }))
+        .unwrap();
+        let response = request(&proxy, &body);
+        assert_eq!(response.status(), 200);
+        let claude_json: Value = serde_json::from_slice(&claude.observed()[0].body).unwrap();
+        assert_eq!(claude_json["model"], "claude-opus-5-6");
+        assert!(deepseek.observed().is_empty());
+        let events = lock(&selected).clone();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].provider_id, "codecat");
+        assert_eq!(events[0].model.as_deref(), Some("claude-opus-5-6"));
+        proxy.shutdown();
+    }
+
+    #[test]
+    fn anthropic_upstream_400_schema_error_does_not_trip_breaker_or_fail_over() {
+        let claude_json_400 = Upstream::json(
+            400,
+            r#"{"type":"error","error":{"type":"invalid_request_error","message":"claude-opus-5-6 does not support thinking.budget_tokens; omit it"}}"#,
+        );
+        let deepseek = Upstream::json(200, r#"{"id":"should_not_run"}"#);
+        let openai = Upstream::json(200, r#"{"id":"should_not_run"}"#);
+        let mut p1 = route("codecat", &claude_json_400, "k1");
+        p1.protocol = UpstreamApi::AnthropicMessages;
+        p1.default_model = "claude-opus-5-6".into();
+        p1.models = HashSet::from(["claude-opus-5-6".to_string()]);
+        let mut p2 = route("deepseek", &deepseek, "k2");
+        p2.protocol = UpstreamApi::ChatCompletions;
+        p2.default_model = "deepseek-v4-pro".into();
+        p2.models = HashSet::from(["deepseek-v4-pro".to_string()]);
+        let mut p3 = route("openai", &openai, "k3");
+        p3.default_model = "gpt-5.4".into();
+        p3.models = HashSet::from(["gpt-5.4".to_string()]);
+        let proxy = start(vec![p1, p2, p3]);
+        let body = serde_json::to_vec(&json!({
+            "model": "claude-opus-5-6",
+            "input": "hello",
+            "stream": false
+        }))
+        .unwrap();
+        let response = request(&proxy, &body);
+        assert_eq!(response.status(), 400);
+        let text = response.into_string().unwrap();
+        assert!(text.contains("thinking.budget_tokens"), "{text}");
+        assert_eq!(claude_json_400.observed().len(), 1);
+        assert!(deepseek.observed().is_empty());
+        assert!(openai.observed().is_empty());
+        let snapshot = proxy.snapshot();
+        assert_eq!(snapshot.failover_count, 0);
+        assert_eq!(snapshot.providers[0].state, "closed");
+        assert_eq!(snapshot.providers[0].failed_requests, 0);
+        assert_eq!(snapshot.providers[0].last_status, Some(400));
+        assert_eq!(snapshot.recent_events[0].outcome, "client_error");
+        assert_eq!(snapshot.recent_events[0].status, Some(400));
+        proxy.shutdown();
+
+        // Plain-text HTTP 400 on a converted upstream still returns HTTP 400
+        // (not 502) without failing over or tripping the circuit breaker.
+        let claude_plain_400 = Upstream::serve(|stream| {
+            let msg = "Bad Request: invalid input_schema";
+            write!(
+                stream,
+                "HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{msg}",
+                msg.len()
+            )
+            .unwrap();
+        });
+        let untouched = Upstream::json(200, "{}");
+        let mut p1_plain = route("codecat-plain", &claude_plain_400, "k1");
+        p1_plain.protocol = UpstreamApi::AnthropicMessages;
+        p1_plain.default_model = "claude-opus-5-6".into();
+        let proxy_plain = start(vec![p1_plain, route("backup", &untouched, "k2")]);
+        let response = request(&proxy_plain, &body);
+        assert_eq!(response.status(), 400);
+        assert!(response
+            .into_string()
+            .unwrap()
+            .contains("invalid input_schema"));
+        assert!(untouched.observed().is_empty());
+        assert_eq!(proxy_plain.snapshot().providers[0].state, "closed");
+        proxy_plain.shutdown();
+    }
+
+    #[test]
+    fn healthy_primary_local_conversion_error_returns_400_without_silent_failover_to_openai() {
+        let claude = Upstream::json(
+            503,
+            r#"{"type":"error","error":{"type":"overloaded_error","message":"down"}}"#,
+        );
+        let openai = Upstream::json(200, r#"{"id":"resp_openai","status":"completed"}"#);
+        let mut primary = route("codecat", &claude, "k1");
+        primary.protocol = UpstreamApi::AnthropicMessages;
+        primary.default_model = "claude-opus-5-6".into();
+        primary.models = HashSet::from(["claude-opus-5-6".to_string()]);
+        let mut backup = route("openai", &openai, "k2");
+        backup.default_model = "gpt-5.4".into();
+        backup.models = HashSet::from(["gpt-5.4".to_string()]);
+        let proxy = start(vec![primary, backup]);
+
+        // Request contains `text.verbosity` which AnthropicMessages rejects locally.
+        // Because the primary Claude provider is healthy (closed), do NOT silently
+        // bounce the request to OpenAI.
+        let incompatible = serde_json::to_vec(&json!({
+            "model": "claude-opus-5-6",
+            "input": "who are you",
+            "text": {"verbosity": "medium"},
+            "stream": false
+        }))
+        .unwrap();
+        let response = request(&proxy, &incompatible);
+        assert_eq!(response.status(), 400);
+        assert!(response.into_string().unwrap().contains("text.verbosity"));
+        assert!(claude.observed().is_empty());
+        assert!(openai.observed().is_empty());
+        let snapshot = proxy.snapshot();
+        assert_eq!(snapshot.failover_count, 0);
+        assert_eq!(snapshot.providers[0].state, "closed");
+        assert_eq!(snapshot.providers[0].failed_requests, 0);
+        assert_eq!(snapshot.recent_events[0].provider_id, "codecat");
+        assert_eq!(snapshot.recent_events[0].outcome, "client_error");
+
+        // Once the primary actually suffers a real outage (503 -> breaker opens),
+        // subsequent requests skip the open primary before conversion and fail
+        // over cleanly to OpenAI with its configured model.
+        let compatible = serde_json::to_vec(&json!({
+            "model": "claude-opus-5-6",
+            "input": "hello",
+            "stream": false
+        }))
+        .unwrap();
+        assert_eq!(request(&proxy, &compatible).status(), 200);
+        assert_eq!(claude.observed().len(), 1);
+        assert_eq!(proxy.snapshot().providers[0].state, "open");
+        assert_eq!(request(&proxy, &incompatible).status(), 200);
+        assert_eq!(openai.observed().len(), 2);
+        let seen_oai: Value = serde_json::from_slice(&openai.observed()[1].body).unwrap();
+        assert_eq!(seen_oai["model"], "gpt-5.4");
+        proxy.shutdown();
     }
 }

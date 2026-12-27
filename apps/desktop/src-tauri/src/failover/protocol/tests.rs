@@ -714,3 +714,545 @@ fn streaming_tool_call_emits_before_completion_and_gemini_tolerates_signature_on
     let gem_events = events(&gem_output);
     assert_eq!(gem_events.last().unwrap()["type"], "response.completed");
 }
+
+#[test]
+fn anthropic_adaptive_thinking_models_omit_budget_tokens_and_map_effort() {
+    // 1. claude-opus-5-6 uses adaptive thinking with output_config.effort and NEVER budget_tokens.
+    for (effort, expected) in [
+        ("minimal", "low"),
+        ("low", "low"),
+        ("medium", "medium"),
+        ("high", "high"),
+        ("xhigh", "max"),
+        ("max", "max"),
+        ("ultra", "max"),
+    ] {
+        let converted = request(
+            UpstreamApi::AnthropicMessages,
+            json!({"model":"claude-opus-5-6","input":"solve this","reasoning":{"effort":effort}}),
+        );
+        assert_eq!(converted["thinking"], json!({"type":"adaptive"}), "effort={effort}");
+        assert!(
+            converted["thinking"].get("budget_tokens").is_none(),
+            "adaptive model must not emit budget_tokens for effort={effort}"
+        );
+        assert_eq!(converted["output_config"]["effort"], expected, "effort={effort}");
+        assert_eq!(converted["max_tokens"], 16384);
+    }
+
+    // Effort "none" disables thinking cleanly on adaptive models.
+    let disabled = request(
+        UpstreamApi::AnthropicMessages,
+        json!({"model":"claude-opus-5-6","input":"hello","reasoning":{"effort":"none"}}),
+    );
+    assert!(disabled.get("thinking").is_none());
+    assert!(disabled.get("output_config").is_none());
+    assert_eq!(disabled["max_tokens"], 8192);
+
+    // Explicit max_output_tokens is respected and structured output merges cleanly into output_config.
+    let combined = request(
+        UpstreamApi::AnthropicMessages,
+        json!({
+            "model": "claude-opus-5-6",
+            "input": "return json",
+            "max_output_tokens": 4000,
+            "reasoning": {"effort": "high"},
+            "text": {
+                "format": {
+                    "type": "json_schema",
+                    "name": "answer",
+                    "strict": true,
+                    "schema": {"type": "object", "properties": {"ok": {"type": "boolean"}}}
+                }
+            }
+        }),
+    );
+    assert_eq!(combined["max_tokens"], 4000);
+    assert_eq!(combined["thinking"], json!({"type":"adaptive"}));
+    assert_eq!(combined["output_config"]["effort"], "high");
+    assert_eq!(
+        combined["output_config"]["format"]["schema"]["type"],
+        "object"
+    );
+
+    // Explicit temperature remains rejected when adaptive thinking is enabled.
+    assert!(prepare(
+        UpstreamApi::AnthropicMessages,
+        &serde_json::to_vec(
+            &json!({"model":"claude-opus-5-6","input":"x","temperature":0.2,"reasoning":{"effort":"high"}})
+        )
+        .unwrap(),
+        false
+    )
+    .unwrap_err()
+    .contains("temperature"));
+
+    // 2. claude-sonnet-4-6 uses adaptive thinking without budget_tokens, and caps ultra/xhigh/max to high
+    // because Anthropic rejects output_config.effort="max" on claude-sonnet-4-6.
+    for model in ["claude-sonnet-4-6", "claude-sonnet-4-6-20260217"] {
+        for (effort, expected) in [
+            ("low", "low"),
+            ("medium", "medium"),
+            ("high", "high"),
+            ("xhigh", "high"),
+            ("max", "high"),
+            ("ultra", "high"),
+        ] {
+            let converted = request(
+                UpstreamApi::AnthropicMessages,
+                json!({"model":model,"input":"hi","reasoning":{"effort":effort}}),
+            );
+            assert_eq!(converted["thinking"], json!({"type":"adaptive"}));
+            assert!(converted["thinking"].get("budget_tokens").is_none());
+            assert_eq!(
+                converted["output_config"]["effort"], expected,
+                "model={model} effort={effort}"
+            );
+        }
+    }
+
+    // 3. Versioned, dated, prefixed, and 5.x/4.6+ Opus/Sonnet names all use adaptive thinking.
+    for model in [
+        "claude-opus-4-6",
+        "claude-opus-4-6-20260101",
+        "anthropic/claude-opus-5-6",
+        "claude-sonnet-5-6",
+        "us.anthropic.claude-opus-4-6-v1:0",
+        "claude-opus-4.6",
+        "claude-5-opus",
+    ] {
+        let converted = request(
+            UpstreamApi::AnthropicMessages,
+            json!({"model":model,"input":"hi","reasoning":{"effort":"ultra"}}),
+        );
+        assert_eq!(
+            converted["thinking"],
+            json!({"type":"adaptive"}),
+            "expected adaptive thinking for {model}"
+        );
+        assert!(converted["thinking"].get("budget_tokens").is_none());
+        assert_eq!(converted["output_config"]["effort"], "max", "model={model}");
+    }
+
+    // 4. Legacy Claude models (< 4.6) retain budget_tokens and never exceed max_tokens / 2.
+    for model in [
+        "claude-sonnet-4-5-20250929",
+        "claude-opus-4-5",
+        "claude-opus-4-1-20250805",
+        "claude-sonnet-4-20250514",
+        "claude-3-7-sonnet-20250219",
+    ] {
+        let converted = request(
+            UpstreamApi::AnthropicMessages,
+            json!({"model":model,"input":"hi","max_output_tokens":32768,"reasoning":{"effort":"high"}}),
+        );
+        assert_eq!(
+            converted["thinking"],
+            json!({"type":"enabled","budget_tokens":8192}),
+            "expected legacy budget_tokens for {model}"
+        );
+        assert!(converted.get("output_config").is_none());
+        assert!(converted["thinking"]["budget_tokens"].as_u64().unwrap() < converted["max_tokens"].as_u64().unwrap());
+    }
+}
+
+#[test]
+fn anthropic_tool_input_schema_normalizes_top_level_combinators() {
+    let body = json!({
+        "model": "claude-opus-5-6",
+        "input": "use tools",
+        "tools": [
+            {
+                "type": "function",
+                "name": "lookup_one_of",
+                "description": "Lookup by ID or query",
+                "parameters": {
+                    "description": "Lookup params",
+                    "oneOf": [
+                        {
+                            "title": "By ID",
+                            "type": "object",
+                            "properties": {
+                                "mode": {"type": "string", "const": "id"},
+                                "id": {"type": "string"}
+                            },
+                            "required": ["mode", "id"],
+                            "additionalProperties": false
+                        },
+                        {
+                            "title": "By Query",
+                            "type": "object",
+                            "properties": {
+                                "mode": {"type": "string", "const": "query"},
+                                "query": {"type": "string"}
+                            },
+                            "required": ["mode", "query"],
+                            "additionalProperties": false
+                        }
+                    ]
+                }
+            },
+            {
+                "type": "function",
+                "name": "nested_all_of",
+                "description": "allOf wrapping oneOf",
+                "parameters": {
+                    "allOf": [
+                        {
+                            "type": "object",
+                            "description": "Workspace scope",
+                            "properties": {
+                                "workspace": {"type": "string"}
+                            },
+                            "required": ["workspace"],
+                            "additionalProperties": false
+                        },
+                        {
+                            "oneOf": [
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "pattern": {"type": "string"},
+                                        "limit": {"type": "integer"}
+                                    },
+                                    "required": ["pattern"]
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "glob": {"type": "string"},
+                                        "limit": {"type": "integer"}
+                                    },
+                                    "required": ["glob"]
+                                }
+                            ]
+                        }
+                    ]
+                }
+            },
+            {
+                "type": "function",
+                "name": "any_of_with_refs",
+                "description": "anyOf with $defs/$ref and differing property types",
+                "parameters": {
+                    "$defs": {
+                        "Base": {
+                            "type": "object",
+                            "properties": {
+                                "target": {"type": "string"}
+                            },
+                            "required": ["target"]
+                        }
+                    },
+                    "anyOf": [
+                        {
+                            "allOf": [
+                                {"$ref": "#/$defs/Base"},
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "value": {"type": "string"}
+                                    },
+                                    "required": ["value"]
+                                }
+                            ]
+                        },
+                        {
+                            "allOf": [
+                                {"$ref": "#/$defs/Base"},
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "value": {"type": "integer"}
+                                    },
+                                    "required": ["value"]
+                                }
+                            ]
+                        }
+                    ]
+                }
+            },
+            {
+                "type": "function",
+                "name": "any_of_nullable",
+                "description": "Object or null",
+                "parameters": {
+                    "anyOf": [
+                        {
+                            "type": "object",
+                            "properties": {"flag": {"type": "boolean"}},
+                            "required": ["flag"]
+                        },
+                        {"type": "null"}
+                    ]
+                }
+            },
+            {
+                "type": "function",
+                "name": "malformed_schema",
+                "description": "Broken schema",
+                "parameters": "not-an-object"
+            },
+            {
+                "type": "function",
+                "name": "cyclic_ref",
+                "description": "Self-referencing schema",
+                "parameters": {
+                    "$defs": {
+                        "Loop": {
+                            "type": "object",
+                            "properties": {"id": {"type": "string"}},
+                            "allOf": [{"$ref": "#/$defs/Loop"}]
+                        }
+                    },
+                    "$ref": "#/$defs/Loop"
+                }
+            },
+            {
+                "type": "function",
+                "name": "nested_property_any_of",
+                "description": "Property-level anyOf stays intact",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "filter": {
+                            "anyOf": [
+                                {"type": "string"},
+                                {"type": "array", "items": {"type": "string"}}
+                            ]
+                        }
+                    },
+                    "required": ["filter"]
+                }
+            },
+            {
+                "type": "function",
+                "name": "required_only_one_of",
+                "description": "Properties at top level with required-only oneOf branches",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "url": {"type": "string"},
+                        "file_path": {"type": "string"},
+                        "timeout": {"type": "integer"}
+                    },
+                    "additionalProperties": false,
+                    "oneOf": [
+                        {"required": ["url"]},
+                        {"required": ["file_path"]}
+                    ]
+                }
+            }
+        ]
+    });
+
+    let converted = request(UpstreamApi::AnthropicMessages, body);
+    let tools = converted["tools"].as_array().unwrap();
+    for tool in tools {
+        let schema = &tool["input_schema"];
+        assert_eq!(schema["type"], "object", "tool={}", tool["name"]);
+        assert!(schema["properties"].is_object(), "tool={}", tool["name"]);
+        assert!(schema.get("oneOf").is_none(), "tool={}", tool["name"]);
+        assert!(schema.get("allOf").is_none(), "tool={}", tool["name"]);
+        assert!(schema.get("anyOf").is_none(), "tool={}", tool["name"]);
+        assert!(schema.get("$ref").is_none(), "tool={}", tool["name"]);
+    }
+
+    // 1. lookup_one_of: properties merged, discriminated mode merged to enum, required intersected to ["mode"]
+    let one_of = &tools[0]["input_schema"];
+    assert_eq!(
+        one_of["properties"]["mode"],
+        json!({"type": "string", "enum": ["id", "query"]})
+    );
+    assert_eq!(one_of["properties"]["id"]["type"], "string");
+    assert_eq!(one_of["properties"]["query"]["type"], "string");
+    assert_eq!(one_of["required"], json!(["mode"]));
+    assert_eq!(one_of["additionalProperties"], false);
+    assert!(one_of["description"]
+        .as_str()
+        .unwrap()
+        .contains("By ID (required: mode, id)"));
+
+    // 2. nested_all_of: workspace required + pattern/glob/limit merged, additionalProperties preserved
+    let nested = &tools[1]["input_schema"];
+    assert_eq!(nested["required"], json!(["workspace"]));
+    assert!(nested["properties"].get("workspace").is_some());
+    assert!(nested["properties"].get("pattern").is_some());
+    assert!(nested["properties"].get("glob").is_some());
+    assert!(nested["properties"].get("limit").is_some());
+    assert_eq!(nested["additionalProperties"], false);
+    assert!(nested["description"]
+        .as_str()
+        .unwrap()
+        .contains("Workspace scope"));
+
+    // 3. any_of_with_refs: $ref resolved in both branches, target + value both required, value uses property-level anyOf
+    let with_refs = &tools[2]["input_schema"];
+    assert_eq!(with_refs["properties"]["target"]["type"], "string");
+    assert_eq!(
+        with_refs["properties"]["value"],
+        json!({"anyOf": [{"type": "string"}, {"type": "integer"}]})
+    );
+    assert_eq!(with_refs["required"], json!(["target", "value"]));
+    assert!(with_refs.get("$defs").is_some());
+
+    // 4. any_of_nullable: non-object null branch clears required intersection while retaining object property
+    let nullable = &tools[3]["input_schema"];
+    assert_eq!(nullable["properties"]["flag"]["type"], "boolean");
+    assert!(nullable.get("required").is_none());
+
+    // 5. malformed_schema: graceful fallback
+    assert_eq!(
+        tools[4]["input_schema"],
+        json!({"type": "object", "properties": {}})
+    );
+
+    // 6. cyclic_ref: terminates safely and keeps resolved property
+    assert_eq!(tools[5]["input_schema"]["properties"]["id"]["type"], "string");
+
+    // 7. nested_property_any_of: property-level anyOf is untouched
+    assert_eq!(
+        tools[6]["input_schema"]["properties"]["filter"]["anyOf"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+
+    // 8. required_only_one_of: top-level properties and additionalProperties preserved, required cleared, hints added
+    let req_only = &tools[7]["input_schema"];
+    assert_eq!(req_only["properties"]["url"]["type"], "string");
+    assert_eq!(req_only["properties"]["file_path"]["type"], "string");
+    assert_eq!(req_only["properties"]["timeout"]["type"], "integer");
+    assert_eq!(req_only["additionalProperties"], false);
+    assert!(req_only.get("required").is_none());
+    assert!(req_only["description"]
+        .as_str()
+        .unwrap()
+        .contains("required: url"));
+    assert!(req_only["description"]
+        .as_str()
+        .unwrap()
+        .contains("required: file_path"));
+}
+
+#[test]
+fn anthropic_skips_unsigned_and_foreign_reasoning_while_preserving_signed_history() {
+    let signed_thinking = encode_thinking(&json!({
+        "protocol": "anthropic",
+        "block": {"type": "thinking", "thinking": "checked diff", "signature": "sig-valid-1"}
+    }));
+    let redacted_thinking = encode_thinking(&json!({
+        "protocol": "anthropic",
+        "block": {"type": "redacted_thinking", "data": "redacted-blob-1"}
+    }));
+    let unsigned_anthropic_thinking = encode_thinking(&json!({
+        "protocol": "anthropic",
+        "block": {"type": "thinking", "thinking": "missing signature"}
+    }));
+    let gemini_thinking = encode_thinking(&json!({
+        "protocol": "gemini",
+        "parts": [{"text": "gemini thought", "thought": true, "thoughtSignature": "gem-sig"}]
+    }));
+
+    // Mixed history: Turn 1 DeepSeek (unsigned summary + tool_use), Turn 2 OpenAI (opaque encrypted_content),
+    // Turn 3 Gemini (bridge gemini payload + unsigned reasoning-only turn), Turn 4 Anthropic (signed + redacted + tool_use).
+    let body = json!({
+        "model": "claude-opus-5-6",
+        "reasoning": {"effort": "high"},
+        "input": [
+            {"role": "user", "content": "check status"},
+            {"type": "reasoning", "summary": [{"type": "summary_text", "text": "deepseek reasoning"}]},
+            {"type": "function_call", "call_id": "call-ds", "name": "read", "arguments": "{\"path\":\"a\"}"},
+            {"type": "function_call_output", "call_id": "call-ds", "output": "ok-a"},
+            {"role": "assistant", "content": "checked a"},
+            {"role": "user", "content": "next step"},
+            {"type": "reasoning", "encrypted_content": "gAAAAABn-openai-opaque", "summary": [{"type": "summary_text", "text": "openai reasoning"}]},
+            {"role": "assistant", "content": "openai reply"},
+            {"role": "user", "content": "switch again"},
+            {"type": "reasoning", "encrypted_content": gemini_thinking},
+            {"type": "reasoning", "encrypted_content": unsigned_anthropic_thinking},
+            {"role": "assistant", "content": ""},
+            {"role": "user", "content": "run final check"},
+            {"type": "reasoning", "encrypted_content": signed_thinking},
+            {"type": "reasoning", "encrypted_content": redacted_thinking},
+            {"type": "function_call", "call_id": "call-claude", "name": "read", "arguments": "{\"path\":\"b\"}"},
+            {"type": "function_call_output", "call_id": "call-claude", "output": "ok-b"}
+        ]
+    });
+
+    let converted = request(UpstreamApi::AnthropicMessages, body);
+    let messages = converted["messages"].as_array().unwrap();
+
+    // Every message must have non-empty content and no empty text blocks.
+    for msg in messages {
+        let blocks = msg["content"].as_array().unwrap();
+        assert!(!blocks.is_empty(), "empty message emitted: {msg}");
+        for block in blocks {
+            if block["type"] == "text" {
+                assert!(!block["text"].as_str().unwrap().is_empty(), "empty text block: {msg}");
+            }
+        }
+    }
+
+    // Turn 1: unsigned DeepSeek reasoning skipped, tool_use & tool_result & assistant text preserved.
+    assert_eq!(messages[0]["role"], "user");
+    assert_eq!(messages[1]["role"], "assistant");
+    assert_eq!(messages[1]["content"], json!([{"type":"tool_use","id":"call-ds","name":"read","input":{"path":"a"}}]));
+    assert_eq!(messages[2]["role"], "user");
+    assert_eq!(messages[2]["content"][0]["tool_use_id"], "call-ds");
+    assert_eq!(messages[3]["role"], "assistant");
+    assert_eq!(messages[3]["content"], json!([{"type":"text","text":"checked a"}]));
+
+    // Turn 2: opaque OpenAI reasoning skipped, assistant text preserved.
+    assert_eq!(messages[4]["role"], "user");
+    assert_eq!(messages[5]["role"], "assistant");
+    assert_eq!(messages[5]["content"], json!([{"type":"text","text":"openai reply"}]));
+
+    // Turn 3: Gemini + unsigned Anthropic reasoning + empty assistant text produced NO empty assistant message,
+    // so the two user messages merged cleanly into one user message.
+    assert_eq!(messages[6]["role"], "user");
+    assert_eq!(
+        messages[6]["content"],
+        json!([
+            {"type":"text","text":"switch again"},
+            {"type":"text","text":"run final check"}
+        ])
+    );
+
+    // Turn 4: signed Anthropic thinking + redacted_thinking + tool_use preserved in exact order.
+    assert_eq!(messages[7]["role"], "assistant");
+    assert_eq!(messages[7]["content"][0]["type"], "thinking");
+    assert_eq!(messages[7]["content"][0]["signature"], "sig-valid-1");
+    assert_eq!(messages[7]["content"][1]["type"], "redacted_thinking");
+    assert_eq!(messages[7]["content"][1]["data"], "redacted-blob-1");
+    assert_eq!(messages[7]["content"][2]["type"], "tool_use");
+    assert_eq!(messages[7]["content"][2]["id"], "call-claude");
+    assert_eq!(messages[8]["role"], "user");
+    assert_eq!(messages[8]["content"][0]["tool_use_id"], "call-claude");
+
+    // Trailing active tool-use turn begins with a signed Anthropic thinking block, so adaptive thinking stays ON.
+    assert_eq!(converted["thinking"], json!({"type":"adaptive"}));
+    assert_eq!(converted["output_config"]["effort"], "high");
+
+    // Mid-tool-loop failover directly after an unsigned provider's tool_use/tool_result:
+    // omits foreign reasoning, keeps tool_use/tool_result, and safely disables thinking for this
+    // recovery turn so Anthropic does not reject with "Expected thinking or redacted_thinking, but found tool_use".
+    let mid_loop = request(
+        UpstreamApi::AnthropicMessages,
+        json!({
+            "model": "claude-opus-5-6",
+            "reasoning": {"effort": "high"},
+            "input": [
+                {"role": "user", "content": "run ls"},
+                {"type": "reasoning", "summary": [{"type": "summary_text", "text": "deepseek thought"}]},
+                {"type": "function_call", "call_id": "call-1", "name": "exec", "arguments": "{}"},
+                {"type": "function_call_output", "call_id": "call-1", "output": "README.md"}
+            ]
+        }),
+    );
+    assert_eq!(mid_loop["messages"][1]["content"][0]["type"], "tool_use");
+    assert_eq!(mid_loop["messages"][2]["content"][0]["type"], "tool_result");
+    assert!(mid_loop.get("thinking").is_none());
+    assert!(mid_loop.get("output_config").is_none());
+}
