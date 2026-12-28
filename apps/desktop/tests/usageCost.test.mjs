@@ -94,3 +94,33 @@ test("custom model overrides, discount multiplier, and CNY formatting apply accu
   assert.ok(Math.abs(summary.totalCostUsd - 1.0) < 1e-6);
   assert.equal(formatMoney(summary.totalCostUsd, customSettings), "¥7.20");
 });
+
+test("prototype-named models do not resolve as custom rates", () => {
+  for (const model of ["__proto__", "constructor", "toString"]) {
+    const resolved = resolveModelPriceRate(model, DEFAULT_USAGE_PRICING_SETTINGS);
+    assert.equal(resolved.source, "fallback", model);
+    assert.ok(Number.isFinite(resolved.rate.inputPerMillion), model);
+  }
+});
+
+test("malformed custom rates and token counts never produce NaN costs", () => {
+  const settings = {
+    ...DEFAULT_USAGE_PRICING_SETTINGS,
+    customModels: {
+      broken: { inputPerMillion: Number.NaN, cachedInputPerMillion: -1, outputPerMillion: Infinity },
+    },
+  };
+  const summary = calculateUsageCostSummary(
+    {
+      totals: { inputTokens: Number.NaN, cachedInputTokens: 0, outputTokens: Infinity, totalTokens: 1 },
+      models: [
+        { model: "broken", inputTokens: Number.NaN, cachedInputTokens: 0, outputTokens: Infinity },
+      ],
+    },
+    settings,
+  );
+  assert.ok(Number.isFinite(summary.totalCostUsd));
+  assert.ok(Number.isFinite(summary.cacheSavingsUsd));
+  assert.equal(formatMoney(Number.NaN, DEFAULT_USAGE_PRICING_SETTINGS), "$0.00");
+  assert.equal(formatMoney(Infinity, DEFAULT_USAGE_PRICING_SETTINGS), "$0.00");
+});

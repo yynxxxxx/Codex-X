@@ -60,18 +60,33 @@ const FALLBACK_RATE: ModelPriceRate = {
   outputPerMillion: 10.0,
 };
 
+function usableRate(rate: ModelPriceRate | undefined): rate is ModelPriceRate {
+  // Settings round-trip through storage, so a rate can be malformed;
+  // a non-finite or negative field must not turn costs into NaN.
+  return (
+    rate != null &&
+    [rate.inputPerMillion, rate.cachedInputPerMillion, rate.outputPerMillion].every(
+      (value) => Number.isFinite(value) && value >= 0,
+    )
+  );
+}
+
 export function resolveModelPriceRate(
   model: string,
   settings: UsagePricingSettings,
 ): { rate: ModelPriceRate; source: "custom" | "builtin" | "fallback" } {
   const trimmed = model.trim();
-  const exact = settings.customModels[trimmed];
-  if (exact) {
+  // Own properties only: "__proto__"/"constructor" are model names a
+  // session can carry, not custom rates inherited from Object.prototype.
+  const exact = Object.prototype.hasOwnProperty.call(settings.customModels, trimmed)
+    ? settings.customModels[trimmed]
+    : undefined;
+  if (usableRate(exact)) {
     return { rate: exact, source: "custom" };
   }
   const lower = trimmed.toLowerCase();
   for (const [key, rate] of Object.entries(settings.customModels)) {
-    if (key.trim().toLowerCase() === lower) {
+    if (key.trim().toLowerCase() === lower && usableRate(rate)) {
       return { rate, source: "custom" };
     }
   }
@@ -95,9 +110,17 @@ export function calculateTokenCostUsd(
   rate: ModelPriceRate,
   discountMultiplier: number,
 ): { costUsd: number; uncachedCostUsd: number; cacheSavingsUsd: number } {
-  const cached = Math.min(Math.max(0, tokens.cachedInputTokens), Math.max(0, tokens.inputTokens));
-  const fresh = Math.max(0, tokens.inputTokens - cached);
-  const output = Math.max(0, tokens.outputTokens);
+  const count = (value: number) => (Number.isFinite(value) && value > 0 ? value : 0);
+  const input = count(tokens.inputTokens);
+  const cached = Math.min(count(tokens.cachedInputTokens), input);
+  const fresh = input - cached;
+  const output = count(tokens.outputTokens);
+  const price = (value: number) => (Number.isFinite(value) && value > 0 ? value : 0);
+  rate = {
+    inputPerMillion: price(rate.inputPerMillion),
+    cachedInputPerMillion: price(rate.cachedInputPerMillion),
+    outputPerMillion: price(rate.outputPerMillion),
+  };
   const mult = Number.isFinite(discountMultiplier) && discountMultiplier > 0 ? discountMultiplier : 1;
 
   const actualUsd =
@@ -162,7 +185,7 @@ export function calculateUsageCostSummary(
 export function formatMoney(usd: number, settings: UsagePricingSettings): string {
   const isCny = settings.currency === "CNY";
   const rate = isCny && Number.isFinite(settings.exchangeRate) && settings.exchangeRate > 0 ? settings.exchangeRate : 1;
-  const value = Math.max(0, usd * rate);
+  const value = Number.isFinite(usd) ? Math.max(0, usd * rate) : 0;
   const symbol = isCny ? "¥" : "$";
   if (value === 0) return `${symbol}0.00`;
   if (value < 0.01) return `${symbol}${value.toFixed(4)}`;
