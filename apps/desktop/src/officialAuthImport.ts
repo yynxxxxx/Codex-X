@@ -1,5 +1,9 @@
 export const MAX_AUTH_IMPORT_BYTES = 1024 * 1024;
-type ImportErrorCode = "too_large" | "invalid_text" | "invalid_json" | "unsupported_shape";
+// Mirror the native batch bounds so oversized input is refused before it is
+// parsed in the renderer or copied across IPC to the preview command.
+export const MAX_BATCH_IMPORT_ITEMS = 200;
+export const MAX_BATCH_IMPORT_BYTES = 8 * 1024 * 1024;
+type ImportErrorCode = "too_large" | "too_many_items" | "invalid_text" | "invalid_json" | "unsupported_shape";
 
 export class OfficialAuthImportError extends Error {
   readonly code: ImportErrorCode;
@@ -49,7 +53,12 @@ export function extractBatchOfficialAuthCandidates(
 ): BatchOfficialImportCandidate[] {
   const trimmed = rawText.replace(/^\uFEFF/, "").trim();
   if (!trimmed) return [];
-  const parsed = JSON.parse(trimmed) as unknown;
+  if (new TextEncoder().encode(trimmed).byteLength > MAX_BATCH_IMPORT_BYTES) {
+    throw new OfficialAuthImportError("too_large");
+  }
+  let parsed: unknown;
+  try { parsed = JSON.parse(trimmed) as unknown; }
+  catch { throw new OfficialAuthImportError("invalid_json"); }
   const toCandidate = (entry: unknown, index: number): BatchOfficialImportCandidate => {
     if (entry && typeof entry === "object" && !Array.isArray(entry)) {
       const record = entry as Record<string, unknown>;
@@ -77,20 +86,31 @@ export function extractBatchOfficialAuthCandidates(
     }
     return { sourceName, authJson: JSON.stringify(entry) };
   };
-  if (Array.isArray(parsed)) {
-    return parsed.map((entry, idx) => toCandidate(entry, idx));
-  }
-  if (parsed && typeof parsed === "object") {
-    const record = parsed as Record<string, unknown>;
-    const list = Array.isArray(record.accounts)
-      ? record.accounts
-      : Array.isArray(record.profiles)
-        ? record.profiles
-        : null;
-    if (list) {
-      return list.map((entry, idx) => toCandidate(entry, idx));
+  const candidates = (() => {
+    if (Array.isArray(parsed)) {
+      return parsed.map((entry, idx) => toCandidate(entry, idx));
     }
-    return [toCandidate(record, 0)];
+    if (parsed && typeof parsed === "object") {
+      const record = parsed as Record<string, unknown>;
+      const list = Array.isArray(record.accounts)
+        ? record.accounts
+        : Array.isArray(record.profiles)
+          ? record.profiles
+          : null;
+      if (list) {
+        return list.map((entry, idx) => toCandidate(entry, idx));
+      }
+      return [toCandidate(record, 0)];
+    }
+    throw new OfficialAuthImportError("unsupported_shape");
+  })();
+  if (candidates.length > MAX_BATCH_IMPORT_ITEMS) {
+    throw new OfficialAuthImportError("too_many_items");
   }
-  throw new OfficialAuthImportError("unsupported_shape");
+  const encoder = new TextEncoder();
+  const totalBytes = candidates.reduce((sum, item) => sum + encoder.encode(item.authJson).byteLength, 0);
+  if (totalBytes > MAX_BATCH_IMPORT_BYTES) {
+    throw new OfficialAuthImportError("too_large");
+  }
+  return candidates;
 }

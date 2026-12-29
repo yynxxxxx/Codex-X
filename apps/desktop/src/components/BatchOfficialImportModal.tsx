@@ -4,6 +4,9 @@ import { AlertCircle, CheckCircle2, FileUp, Loader2, Upload } from "lucide-react
 import { Button, ModalShell } from "./ui";
 import {
   extractBatchOfficialAuthCandidates,
+  MAX_BATCH_IMPORT_BYTES,
+  MAX_BATCH_IMPORT_ITEMS,
+  OfficialAuthImportError,
   type BatchOfficialImportCandidate,
 } from "../officialAuthImport";
 import type { CodexState, Lang, OfficialProfileSummary } from "../types";
@@ -52,6 +55,14 @@ export function BatchOfficialImportModal({
 }) {
   const zh = lang === "zh";
   const tr = (cn: string, en: string) => (zh ? cn : en);
+  const importErrorMessage = (err: unknown) => {
+    if (err instanceof OfficialAuthImportError) {
+      if (err.code === "too_large") return tr("批量导入内容总大小超过 8 MiB 限制。", "Batch import content exceeds the 8 MiB limit.");
+      if (err.code === "too_many_items") return tr("单次最多批量导入 200 个官方账号。", "At most 200 official accounts can be imported at once.");
+      return tr("粘贴内容不是有效的 JSON 对象或数组。", "Pasted content must be a valid JSON object or array.");
+    }
+    return err instanceof Error ? err.message : String(err);
+  };
   const fileRef = useRef<HTMLInputElement>(null);
   const [pasteText, setPasteText] = useState("");
   const [candidates, setCandidates] = useState<BatchOfficialImportCandidate[]>([]);
@@ -96,16 +107,29 @@ export function BatchOfficialImportModal({
     const collected: BatchOfficialImportCandidate[] = [];
     try {
       for (const file of Array.from(files)) {
+        if (file.size > MAX_BATCH_IMPORT_BYTES) {
+          throw new OfficialAuthImportError("too_large");
+        }
         const text = await file.text();
         try {
           collected.push(...extractBatchOfficialAuthCandidates(text, file.name));
-        } catch {
+        } catch (err) {
+          // Bounds are hard refusals; only malformed content falls through
+          // so the preview can mark that one file invalid.
+          if (err instanceof OfficialAuthImportError && err.code !== "invalid_json" && err.code !== "unsupported_shape") throw err;
           collected.push({ sourceName: file.name, authJson: text });
         }
+        if (collected.length > MAX_BATCH_IMPORT_ITEMS) {
+          throw new OfficialAuthImportError("too_many_items");
+        }
+      }
+      const encoder = new TextEncoder();
+      if (collected.reduce((sum, item) => sum + encoder.encode(item.authJson).byteLength, 0) > MAX_BATCH_IMPORT_BYTES) {
+        throw new OfficialAuthImportError("too_large");
       }
       await runPreview(collected);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(importErrorMessage(err));
     } finally {
       if (fileRef.current) fileRef.current.value = "";
     }
@@ -116,11 +140,7 @@ export function BatchOfficialImportModal({
       const parsed = extractBatchOfficialAuthCandidates(pasteText, "pasted.json");
       await runPreview(parsed);
     } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : tr("粘贴内容不是有效的 JSON 对象或数组。", "Pasted content must be a valid JSON object or array."),
-      );
+      setError(importErrorMessage(err));
     }
   };
 

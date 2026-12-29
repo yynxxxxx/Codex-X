@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { MAX_AUTH_IMPORT_BYTES, parseOfficialAuthImport, readOfficialAuthImport } from "../src/officialAuthImport.ts";
+import { MAX_AUTH_IMPORT_BYTES, MAX_BATCH_IMPORT_BYTES, MAX_BATCH_IMPORT_ITEMS, extractBatchOfficialAuthCandidates, parseOfficialAuthImport, readOfficialAuthImport } from "../src/officialAuthImport.ts";
 
 const encoded = text => new TextEncoder().encode(text);
 const auth = { auth_mode: "chatgpt", tokens: { access_token: "fixture-access", refresh_token: "fixture-refresh", account_id: "fixture-account" }, last_refresh: "2026-10-16", extra: { preserve: true } };
@@ -33,4 +33,15 @@ test("does not treat arrays, third party configurations, or arbitrary JSON as of
 test("checks actual decoded byte size even when a file supplies an inaccurate size", async () => {
   const bytes = new Uint8Array(MAX_AUTH_IMPORT_BYTES + 1);
   await assert.rejects(readOfficialAuthImport({ size: 1, arrayBuffer: async () => bytes.buffer }), { code: "too_large" });
+});
+
+test("batch import refuses malformed JSON with a coded error, not a raw SyntaxError", () => {
+  assert.throws(() => extractBatchOfficialAuthCandidates('{"tokens":"private-fixture-token'), error => error.code === "invalid_json" && !error.message.includes("private-fixture-token"));
+});
+test("batch import enforces the native item and byte bounds before preview", () => {
+  const many = JSON.stringify(Array.from({ length: MAX_BATCH_IMPORT_ITEMS + 1 }, () => auth));
+  assert.throws(() => extractBatchOfficialAuthCandidates(many), { code: "too_many_items" });
+  const oversized = JSON.stringify([{ ...auth, pad: "x".repeat(MAX_BATCH_IMPORT_BYTES) }]);
+  assert.throws(() => extractBatchOfficialAuthCandidates(oversized), { code: "too_large" });
+  assert.equal(extractBatchOfficialAuthCandidates(JSON.stringify([auth, auth])).length, 2);
 });
