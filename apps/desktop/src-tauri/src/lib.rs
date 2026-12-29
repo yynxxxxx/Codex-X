@@ -43,6 +43,7 @@ mod providers;
 mod remote;
 mod sessions;
 mod skills_mcp;
+mod sponsored_presets;
 mod sqlite_utils;
 mod state;
 mod toml_utils;
@@ -2546,6 +2547,7 @@ pub fn run() {
             get_about_info,
             restart_codex_desktop,
             check_app_update,
+            sponsored_presets::fetch_sponsored_presets,
             get_skills_mcp_state,
             preview_existing_skills_mcp,
             import_existing_skills_mcp,

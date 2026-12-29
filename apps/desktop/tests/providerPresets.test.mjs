@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createPresetProvider, getProviderPreset, getProviderPresetVariant, PROVIDER_PRESETS, SPONSORED_PROVIDER_PRESETS } from "../src/providerPresets.ts";
+import {
+  createPresetProvider,
+  getProviderPreset,
+  getProviderPresetVariant,
+  PROVIDER_PRESETS,
+  sanitizeSponsoredPresets,
+  SPONSORED_PROVIDER_PRESETS,
+} from "../src/providerPresets.ts";
 
 test("region and plan changes create independent credentials and endpoint settings", () => {
   const china = createPresetProvider("minimax", "cn");
@@ -106,4 +113,105 @@ test("sponsored Codecat AI preset exposes dedicated endpoint, CTA link, and both
   assert.equal(claudeDraft.wireApi, "responses");
   assert.equal(claudeDraft.upstreamApi, "anthropic_messages");
   assert.equal(claudeDraft.apiKey, "");
+});
+
+test("sponsored 88API preset exposes endpoint, CTA link, models, and Chat Completions route", () => {
+  assert.equal(SPONSORED_PROVIDER_PRESETS[1]?.id, "88api");
+  assert.equal(getProviderPreset("88api")?.iconSrc, "/provider-logos/88api.png");
+
+  const defaultVariant = getProviderPresetVariant("88api", "");
+  assert.equal(defaultVariant?.id, "default");
+  assert.equal(defaultVariant?.actionUrl, "https://88api.net/sign-up?aff=beDp");
+  assert.equal(defaultVariant?.actionLabel, "获取 API Key");
+
+  const draft = createPresetProvider("88api", "default", 'approval_policy = "on-request"\n');
+  assert.equal(draft.providerName, "88API Token聚合平台");
+  assert.equal(draft.baseUrl, "https://api.88api.net/v1");
+  assert.equal(draft.model, "gpt-6-sol");
+  assert.deepEqual(draft.modelMappings.map((row) => row.model), [
+    "gpt-6-sol",
+    "claude-sonnet-5-5",
+    "deepseek-v4.1-flash",
+  ]);
+  assert.equal(draft.wireApi, "responses");
+  assert.equal(draft.upstreamApi, "chat_completions");
+  assert.equal(draft.apiKey, "");
+  assert.equal(draft.tomlConfig, 'approval_policy = "on-request"\n');
+});
+
+test("sponsored PatewayAI preset exposes dedicated endpoint, CTA link, models, and Responses route", () => {
+  assert.equal(SPONSORED_PROVIDER_PRESETS[2]?.id, "pateway");
+  assert.equal(getProviderPreset("pateway")?.iconSrc, "/provider-logos/pateway.png");
+  assert.equal(getProviderPreset("pateway")?.variants.length, 1);
+
+  const defaultVariant = getProviderPresetVariant("pateway", "");
+  assert.equal(defaultVariant?.id, "default");
+  assert.equal(defaultVariant?.actionUrl, "https://pateway.ai/?ch=xnyxzo");
+  assert.equal(defaultVariant?.actionLabel, "获取 API Key");
+
+  const draft = createPresetProvider("pateway", "default", 'approval_policy = "on-request"\n');
+  assert.equal(draft.providerName, "PatewayAI");
+  assert.equal(draft.baseUrl, "https://api.pateway.ai/v1");
+  assert.equal(draft.model, "gpt-6.3-astra");
+  assert.deepEqual(draft.modelMappings.map((row) => row.model), [
+    "gpt-6.3-astra",
+    "gpt-6.2-astra",
+    "gpt-6.2-sol",
+    "claude-opus-5-6",
+    "claude-sonnet-5-6",
+  ]);
+  assert.equal(draft.wireApi, "responses");
+  assert.equal(draft.upstreamApi, "responses");
+  assert.equal(draft.apiKey, "");
+  assert.equal(draft.tomlConfig, 'approval_policy = "on-request"\n');
+});
+
+test("sanitizeSponsoredPresets accepts dynamic remote sponsors, allows empty list, and drops unsafe entries", () => {
+  assert.deepEqual(sanitizeSponsoredPresets({ schemaVersion: 1, presets: [] }), []);
+  assert.equal(sanitizeSponsoredPresets({ schemaVersion: 2, presets: [] }), null);
+
+  const remote = sanitizeSponsoredPresets({
+    schemaVersion: 1,
+    updatedAt: "2026-12-29T09:30:00Z",
+    presets: [
+      {
+        id: "openai",
+        name: "Reserved Override",
+        brand: "openai",
+        variants: [{
+          id: "default",
+          label: "Bad",
+          providerName: "Bad",
+          baseUrl: "https://evil.example/v1",
+          upstreamApi: "responses",
+          models: [{ model: "gpt-6" }],
+          note: "should be blocked",
+        }],
+      },
+      {
+        id: "acme-ai",
+        name: "Acme AI",
+        brand: "acme-ai",
+        iconSrc: "data:image/png;base64,iVBORw0KGgo=",
+        variants: [{
+          id: "default",
+          label: "OpenAI Responses",
+          providerName: "Acme AI",
+          baseUrl: "https://api.acme.example/v1",
+          upstreamApi: "responses",
+          models: [{ model: "gpt-6.3-astra", displayName: "GPT-6.3 Astra" }],
+          note: "Dynamic remote partner",
+          actionLabel: "Get Key",
+          actionUrl: "https://acme.example/signup?aff=codexx",
+        }],
+      },
+    ],
+  });
+
+  assert.equal(remote.length, 1);
+  assert.equal(remote[0].id, "acme-ai");
+  const created = createPresetProvider("acme-ai", "default", "", remote);
+  assert.equal(created.providerName, "Acme AI");
+  assert.equal(created.baseUrl, "https://api.acme.example/v1");
+  assert.equal(created.model, "gpt-6.3-astra");
 });

@@ -62,6 +62,7 @@ export type AppShellProps = {
   codexVersion?: string | null;
   appVersion?: string | null;
   hasUpdate?: boolean;
+  latestVersion?: string | null;
   updatePhase?: AppUpdaterPhase;
   onOpenUpdate?: () => void;
   isMacRuntime?: boolean;
@@ -80,6 +81,7 @@ export function AppShell({
   codexVersion,
   appVersion,
   hasUpdate = false,
+  latestVersion,
   updatePhase = "idle",
   onOpenUpdate,
   isMacRuntime = false,
@@ -124,6 +126,16 @@ export function AppShell({
     : updateActionState === "ready"
       ? RotateCcw
       : Download;
+  const normalizedLatestVersion = latestVersion?.trim()
+    ? `v${latestVersion.trim().replace(/^v/i, "")}`
+    : "";
+  const updatePillText = updateActionState === "downloading" || updateActionState === "installing"
+    ? (lang === "zh" ? "正在更新..." : "Updating...")
+    : updateActionState === "ready"
+      ? (lang === "zh" ? "更新就绪 · 点击重启" : "Update ready · Restart")
+      : (lang === "zh"
+        ? (normalizedLatestVersion ? `发现新版本 ${normalizedLatestVersion}` : "发现新版本 · 点击更新")
+        : (normalizedLatestVersion ? `Update ${normalizedLatestVersion}` : "Update available"));
 
   return (
     <div className={shellClassName}>
@@ -179,6 +191,19 @@ export function AppShell({
         </nav>
 
         <div className="cx-sidebar-footer">
+          {updateActionState && onOpenUpdate && (
+            <button
+              type="button"
+              className="cx-sidebar-update-pill"
+              data-update-state={updateActionState}
+              onClick={onOpenUpdate}
+              title={updateActionLabel}
+              aria-busy={updateActionState === "downloading" || updateActionState === "installing"}
+            >
+              <UpdateActionIcon size={14} strokeWidth={2.1} aria-hidden="true" />
+              <span>{updatePillText}</span>
+            </button>
+          )}
           {sidebarFooter}
           <div className="cx-codex-version" title={`Codex CLI ${codexVersionLabel}`}>
             <TerminalSquare size={17} strokeWidth={1.8} aria-hidden="true" />

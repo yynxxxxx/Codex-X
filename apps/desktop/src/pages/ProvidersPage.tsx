@@ -35,7 +35,7 @@ import { ProviderHeadersControl } from "../components/ProviderHeadersControl";
 import { providerUpstreamApi } from "../providerProtocol";
 import { OfficialAuthImportError, readOfficialAuthImport } from "../officialAuthImport";
 import { ProviderPresetPicker } from "../components/ProviderPresetPicker";
-import { PROVIDER_PRESETS, SPONSORED_PROVIDER_PRESETS, getProviderPreset, getProviderPresetVariant } from "../providerPresets";
+import { PROVIDER_PRESETS, SPONSORED_PROVIDER_PRESETS, getProviderPreset, getProviderPresetVariant, type ProviderPreset } from "../providerPresets";
 import { BUNDLED_OFFICIAL_MODELS, officialModelOptions, type OfficialModelCatalog } from "../officialModels";
 import { Button, Checkbox, ComboBox, ModalShell, Select } from "../components/ui";
 import type { ProviderMode, ProviderModelMapping } from "../types";
@@ -170,6 +170,7 @@ export type ProvidersPageProps = {
   onReorderProviders: (order: string[]) => Promise<boolean>;
   editingProviderId: string | null;
   creatingProvider: boolean;
+  sponsoredPresets?: readonly ProviderPreset[];
   selectedPresetId: string;
   selectedPresetVariantId: string;
   providerForm: ProviderFormValue;
@@ -372,13 +373,13 @@ function ContextWindowControl({
   );
 }
 
-function ProviderPresetSection({ lang, creatingProvider, selectedPresetId, selectedPresetVariantId, onPresetSelect, onPresetVariantSelect, onOpenExternalUrl, disabled }: Pick<ProvidersPageProps, "lang" | "creatingProvider" | "selectedPresetId" | "selectedPresetVariantId" | "onPresetSelect" | "onPresetVariantSelect" | "onOpenExternalUrl"> & { disabled: boolean }) {
+function ProviderPresetSection({ lang, creatingProvider, sponsoredPresets = SPONSORED_PROVIDER_PRESETS, selectedPresetId, selectedPresetVariantId, onPresetSelect, onPresetVariantSelect, onOpenExternalUrl, disabled }: Pick<ProvidersPageProps, "lang" | "creatingProvider" | "sponsoredPresets" | "selectedPresetId" | "selectedPresetVariantId" | "onPresetSelect" | "onPresetVariantSelect" | "onOpenExternalUrl"> & { disabled: boolean }) {
   if (!creatingProvider) return null;
-  const preset = getProviderPreset(selectedPresetId);
-  const variant = getProviderPresetVariant(selectedPresetId, selectedPresetVariantId);
+  const preset = getProviderPreset(selectedPresetId, sponsoredPresets);
+  const variant = getProviderPresetVariant(selectedPresetId, selectedPresetVariantId, sponsoredPresets);
   const actionUrl = variant?.actionUrl;
   const actionLabel = variant ? (lang === "zh" ? variant.actionLabel : variant.actionLabelEn ?? variant.actionLabel) : undefined;
-  return <ProviderPresetPicker lang={lang} presets={PROVIDER_PRESETS} sponsoredPresets={SPONSORED_PROVIDER_PRESETS} selectedId={selectedPresetId} onSelect={onPresetSelect} disabled={disabled}>
+  return <ProviderPresetPicker lang={lang} presets={PROVIDER_PRESETS} sponsoredPresets={sponsoredPresets} selectedId={selectedPresetId} onSelect={onPresetSelect} disabled={disabled}>
     {variant && <div className="cx-preset-variant-panel">
       {preset && preset.variants.length > 1 && <div className="cx-preset-variants" role="group" aria-label={lang === "zh" ? "接入方式" : "API service"}>
         <span>{lang === "zh" ? "接入方式" : "API service"}</span>
@@ -825,6 +826,7 @@ function OfficialForm({
   lang,
   copy,
   creatingProvider,
+  sponsoredPresets,
   selectedPresetId,
   selectedPresetVariantId,
   onPresetSelect,
@@ -853,7 +855,7 @@ function OfficialForm({
   onLoadCurrentOfficial,
   onResetOfficial,
   hideHeaderAndPresets = false,
-}: Pick<ProvidersPageProps, "lang" | "copy" | "creatingProvider" | "selectedPresetId" | "selectedPresetVariantId" | "onPresetSelect" | "onPresetVariantSelect" | "onOpenExternalUrl" | "officialForm" | "officialModels" | "officialModelsLoading" | "officialDraftSyncing" | "officialDraftSyncError" | "onRefreshOfficialModels" | "officialProfileIsDefault" | "canLoadCurrentOfficial" | "officialAuthRef" | "officialTomlRef" | "officialInfo" | "loading" | "actionBusy" | "onCancelMode" | "onOfficialNameChange" | "onOfficialModelChange" | "onOfficialAuthChange" | "onOfficialConfigChange" | "onSaveOfficial" | "onLoadCcSwitchOfficial" | "onLoadCurrentOfficial" | "onResetOfficial"> & { hideHeaderAndPresets?: boolean }) {
+}: Pick<ProvidersPageProps, "lang" | "copy" | "creatingProvider" | "sponsoredPresets" | "selectedPresetId" | "selectedPresetVariantId" | "onPresetSelect" | "onPresetVariantSelect" | "onOpenExternalUrl" | "officialForm" | "officialModels" | "officialModelsLoading" | "officialDraftSyncing" | "officialDraftSyncError" | "onRefreshOfficialModels" | "officialProfileIsDefault" | "canLoadCurrentOfficial" | "officialAuthRef" | "officialTomlRef" | "officialInfo" | "loading" | "actionBusy" | "onCancelMode" | "onOfficialNameChange" | "onOfficialModelChange" | "onOfficialAuthChange" | "onOfficialConfigChange" | "onSaveOfficial" | "onLoadCcSwitchOfficial" | "onLoadCurrentOfficial" | "onResetOfficial"> & { hideHeaderAndPresets?: boolean }) {
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
   const [contextWindowBusy, setContextWindowBusy] = useState(false);
   const [authImportBusy, setAuthImportBusy] = useState(false);
@@ -910,7 +912,7 @@ function OfficialForm({
             onCancel={onCancelMode}
             disabled={inputsBusy}
           />
-          <ProviderPresetSection lang={lang} creatingProvider={creatingProvider} selectedPresetId={selectedPresetId} selectedPresetVariantId={selectedPresetVariantId} onPresetSelect={onPresetSelect} onPresetVariantSelect={onPresetVariantSelect} onOpenExternalUrl={onOpenExternalUrl} disabled={loading} />
+          <ProviderPresetSection lang={lang} creatingProvider={creatingProvider} sponsoredPresets={sponsoredPresets} selectedPresetId={selectedPresetId} selectedPresetVariantId={selectedPresetVariantId} onPresetSelect={onPresetSelect} onPresetVariantSelect={onPresetVariantSelect} onOpenExternalUrl={onOpenExternalUrl} disabled={loading} />
         </>
       )}
       {hideHeaderAndPresets && <p className="cx-providers-official-create-hint">{profileHint}</p>}
@@ -1032,6 +1034,7 @@ function ProviderForm({
   lang,
   copy,
   creatingProvider,
+  sponsoredPresets,
   selectedPresetId,
   selectedPresetVariantId,
   onPresetSelect,
@@ -1066,7 +1069,7 @@ function ProviderForm({
   providerProxyUrl = "",
   onProviderProxyChange,
   hideHeaderAndPresets = false,
-}: Pick<ProvidersPageProps, "lang" | "copy" | "creatingProvider" | "selectedPresetId" | "selectedPresetVariantId" | "onPresetSelect" | "onPresetVariantSelect" | "onOpenExternalUrl" | "providerForm" | "providerModelMappings" | "onProviderModelMappingsChange" | "loading" | "editingProviderId" | "providerAuthPreview" | "providerTomlDraft" | "providerTomlRef" | "apiKeyVisible" | "availableModels" | "fetchingModels" | "onCancelMode" | "onApiKeyChange" | "onBaseUrlChange" | "onProviderNameChange" | "onProviderModelChange" | "onFetchModels" | "onUpstreamApiChange" | "onRequiresAuthChange" | "onToggleApiKeyVisibility" | "onProviderTomlDraftChange" | "onProviderHeadersConfigChange" | "onResetProviderToml" | "onSaveProvider" | "onOpenFailoverSettings" | "providerProxyMode" | "providerProxyUrl" | "onProviderProxyChange"> & { hideHeaderAndPresets?: boolean }) {
+}: Pick<ProvidersPageProps, "lang" | "copy" | "creatingProvider" | "sponsoredPresets" | "selectedPresetId" | "selectedPresetVariantId" | "onPresetSelect" | "onPresetVariantSelect" | "onOpenExternalUrl" | "providerForm" | "providerModelMappings" | "onProviderModelMappingsChange" | "loading" | "editingProviderId" | "providerAuthPreview" | "providerTomlDraft" | "providerTomlRef" | "apiKeyVisible" | "availableModels" | "fetchingModels" | "onCancelMode" | "onApiKeyChange" | "onBaseUrlChange" | "onProviderNameChange" | "onProviderModelChange" | "onFetchModels" | "onUpstreamApiChange" | "onRequiresAuthChange" | "onToggleApiKeyVisibility" | "onProviderTomlDraftChange" | "onProviderHeadersConfigChange" | "onResetProviderToml" | "onSaveProvider" | "onOpenFailoverSettings" | "providerProxyMode" | "providerProxyUrl" | "onProviderProxyChange"> & { hideHeaderAndPresets?: boolean }) {
   const [contextWindowBusy, setContextWindowBusy] = useState(false);
   const [headersBusy, setHeadersBusy] = useState(false);
   const [headersValid, setHeadersValid] = useState(true);
@@ -1088,7 +1091,7 @@ function ProviderForm({
             onCancel={onCancelMode}
             disabled={inputsBusy}
           />
-          <ProviderPresetSection lang={lang} creatingProvider={creatingProvider} selectedPresetId={selectedPresetId} selectedPresetVariantId={selectedPresetVariantId} onPresetSelect={onPresetSelect} onPresetVariantSelect={onPresetVariantSelect} onOpenExternalUrl={onOpenExternalUrl} disabled={loading} />
+          <ProviderPresetSection lang={lang} creatingProvider={creatingProvider} sponsoredPresets={sponsoredPresets} selectedPresetId={selectedPresetId} selectedPresetVariantId={selectedPresetVariantId} onPresetSelect={onPresetSelect} onPresetVariantSelect={onPresetVariantSelect} onOpenExternalUrl={onOpenExternalUrl} disabled={loading} />
         </>
       )}
 
@@ -1277,6 +1280,7 @@ export function ProvidersPage(props: ProvidersPageProps) {
             <ProviderPresetSection
               lang={props.lang}
               creatingProvider={props.creatingProvider}
+              sponsoredPresets={props.sponsoredPresets}
               selectedPresetId={props.selectedPresetId}
               selectedPresetVariantId={props.selectedPresetVariantId}
               onPresetSelect={props.onPresetSelect}

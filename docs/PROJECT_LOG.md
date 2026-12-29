@@ -8,6 +8,20 @@
 
 日志不得包含 Token、认证文件内容、用户数据或仅适用于某台电脑的隐私路径。
 
+## 2026-12-30：v1.3.40 推荐供应商预设动态同步与更新提醒增强
+
+- **版本号升级至 `v1.3.40`**：桌面端与根目录清单同步更新至 `1.3.40`（MSI 沿用原 `UpgradeCode` `1482a8e8-9217-517b-8528-93a6c90e0c2f`，支持从历史 `0.3.x` MSI 正常升级与在线更新）。
+- **新增 88API / PatewayAI 推荐预设与远端动态目录（`sponsored_presets.rs`、`providerPresets.ts`、`ProviderPresetPicker.tsx`、`ProvidersPage.tsx`）**：
+  - 内置 `SPONSORED_PROVIDER_PRESETS` 新增 88API（`https://api.88api.net/v1`，Chat Completions，默认 `gpt-6-sol`）与 PatewayAI（`https://api.pateway.ai/v1`，Responses，默认 `gpt-6.3-astra`），均配 128×128 方形图标与专属获取 API Key 跳转链接。
+  - 新增 `fetch_sponsored_presets` Tauri 命令：启动时经全局代理静默拉取 `https://codex-x.site/api/sponsored-presets`（备选 `sponsored-presets.json`），严格校验 `schemaVersion == 1`、`https://` 地址、上游协议白名单与条目上限；新合作方图标仅允许从 `https://codex-x.site/assets/` 下载（≤ 128 KiB、校验 PNG/JPEG/WebP 魔数）并转为 `data:` URI 以严格保持既有 CSP；离线或异常时静默保留内置兜底预设，远端返回空数组或移除条目时可同步下架。
+- **高转化新版本提醒（`updatePromptPolicy.ts`、`AppDialogs.tsx`、`AppShell.tsx`、`main.tsx`）**：
+  - 启动静默检测发现新版本时，由原先短暂 Toast 升级为在无阻塞弹窗冲突时自动弹出一次 `UpdateDialog`，并提供「跳过此版本」持久化选项（仅忽略当前版本号，出现更新版本后重新提醒）。
+  - 侧边栏底部新增常驻更新状态胶囊（深浅色主题适配），在所有页面均可一键拉起更新窗口。
+- **发布前验证（macOS arm64 本地实测通过）**：
+  - `npm --prefix apps/desktop run typecheck` 与 `build:renderer` 均通过；前端单测（排除既有机型 SDK 形状差异用例 `codexLocaleInstalledSdk.test.mjs`）：**222 passed / 0 failed**；Python 发布/WSL 单测：**27 passed / 0 failed**。
+  - `cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets --locked` 零错误；`cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --release --lib --locked -- --test-threads=1`：**887 passed / 0 failed / 2 ignored**。
+  - Windows 仅 MSI 打包与在线更新边界保持完整未动；四平台正式产物、Apple 公证与 Windows MSI 安装升级检查交由 `v1.3.40` Release 工作流完成。
+
 ## 2026-12-29：v0.3.39 本地路由显示名称修复与 Codecat 预设地址恢复
 
 - **本地路由接管保留供应商显示名称（`failover/controller.rs`、`failover/tests.rs`）**：

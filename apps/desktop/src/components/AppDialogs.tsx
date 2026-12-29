@@ -82,6 +82,7 @@ export type UpdateDialogProps = {
   currentVersion?: string | null;
   latestVersion?: string | null;
   onClose: () => void;
+  onSkipVersion?: () => void;
   onDownload: () => void;
   onUpdate?: () => void | Promise<unknown>;
   onRetry?: () => void | Promise<unknown>;
@@ -102,6 +103,7 @@ export function UpdateDialog({
   currentVersion,
   latestVersion,
   onClose,
+  onSkipVersion,
   onDownload,
   onUpdate,
   onRetry,
@@ -154,6 +156,7 @@ export function UpdateDialog({
         idleDescription: "暂时没有可用的新版本。",
         current: "当前版本",
         latest: "新版本",
+        skipVersion: "跳过此版本",
         later: "稍后",
         close: "关闭",
         updateNow: "立即更新",
@@ -201,6 +204,7 @@ export function UpdateDialog({
         idleDescription: "There is no new version available right now.",
         current: "Current",
         latest: "New version",
+        skipVersion: "Skip this version",
         later: "Later",
         close: "Close",
         updateNow: "Update now",
@@ -247,6 +251,9 @@ export function UpdateDialog({
   const footer = phase === "available"
     ? (
         <>
+          {onSkipVersion && (
+            <Button variant="ghost" onClick={onSkipVersion}>{copy.skipVersion}</Button>
+          )}
           <Button variant="secondary" onClick={handleClose}>{copy.later}</Button>
           <Button
             icon={<Download size={16} />}

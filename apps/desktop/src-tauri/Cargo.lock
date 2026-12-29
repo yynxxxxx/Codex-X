@@ -492,7 +492,7 @@ dependencies = [
 
 [[package]]
 name = "codex-x"
-version = "0.3.39"
+version = "1.3.40"
 dependencies = [
  "base64 0.22.1",
  "chrono",

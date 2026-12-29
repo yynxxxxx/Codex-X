@@ -35,6 +35,18 @@ const codecatClaudeModels = [
   model("claude-sonnet-5-6", "Claude Sonnet 5.6", null),
   model("claude-opus-5-5", "Claude Opus 5.5", null),
 ];
+const eightyEightApiModels = [
+  model("gpt-6-sol", "GPT-6 Sol", null),
+  model("claude-sonnet-5-5", "Claude Sonnet 5.5", null),
+  model("deepseek-v4.1-flash", "DeepSeek V4.1 Flash", null),
+];
+const patewayModels = [
+  model("gpt-6.3-astra", "GPT-6.3 Astra", null),
+  model("gpt-6.2-astra", "GPT-6.2 Astra", null),
+  model("gpt-6.2-sol", "GPT-6.2 Sol", null),
+  model("claude-opus-5-6", "Claude Opus 5.6", null),
+  model("claude-sonnet-5-6", "Claude Sonnet 5.6", null),
+];
 
 // Reviewed against vendor documentation on 2026-09-09. Only native Responses
 // endpoints belong here; Chat/Anthropic-only plans need a separate adapter.
@@ -127,24 +139,184 @@ export const SPONSORED_PROVIDER_PRESETS: readonly ProviderPreset[] = [
     ],
     sources: ["https://codecat.fun/register?aff=CODEXXAPP"],
   },
+  {
+    id: "88api",
+    name: "88API",
+    nameEn: "88API",
+    brand: "88api",
+    iconSrc: "/provider-logos/88api.png",
+    subtitle: "一站式多模型 API",
+    subtitleEn: "One-stop multi-model API",
+    variants: [
+      {
+        id: "default",
+        label: "OpenAI 兼容 (Chat Completions)",
+        labelEn: "OpenAI Compatible (Chat Completions)",
+        providerName: "88API Token聚合平台",
+        baseUrl: "https://api.88api.net/v1",
+        upstreamApi: "chat_completions",
+        models: eightyEightApiModels,
+        note: "88API Token聚合平台 — 一站式多模型 API，统一接口接入文本、图片、语音和视频模型。",
+        noteEn: "88API Token Aggregator — One-stop multi-model API unifying text, image, audio, and video models.",
+        actionLabel: "获取 API Key",
+        actionLabelEn: "Get API Key",
+        actionUrl: "https://88api.net/sign-up?aff=beDp",
+      },
+    ],
+    sources: ["https://88api.net/sign-up?aff=beDp"],
+  },
+  {
+    id: "pateway",
+    name: "PatewayAI",
+    nameEn: "PatewayAI",
+    brand: "pateway",
+    iconSrc: "/provider-logos/pateway.png",
+    subtitle: "官方渠道 · 默认 / 经济模式",
+    subtitleEn: "Official channels · Default / Economy",
+    variants: [
+      {
+        id: "default",
+        label: "OpenAI / Codex (Responses)",
+        labelEn: "OpenAI / Codex (Responses)",
+        providerName: "PatewayAI",
+        baseUrl: "https://api.pateway.ai/v1",
+        upstreamApi: "responses",
+        models: patewayModels,
+        note: "官方高质量渠道，绝无稀释伪造，支持默认与经济模式（经济模式低至 0.5 折），注册即赠 $1 试用额度。",
+        noteEn: "Official high-quality channels with transparent billing, default and economy modes (up to 95% off), plus $1 trial credits on signup.",
+        actionLabel: "获取 API Key",
+        actionLabelEn: "Get API Key",
+        actionUrl: "https://pateway.ai/?ch=xnyxzo",
+      },
+    ],
+    sources: ["https://pateway.ai/?ch=xnyxzo"],
+  },
 ];
+
+export type RemoteSponsoredPresetsCatalog = {
+  schemaVersion: number;
+  updatedAt?: string;
+  presets: readonly ProviderPreset[];
+};
+
+const VALID_UPSTREAM_APIS = new Set(["responses", "chat_completions", "anthropic_messages", "gemini"]);
+
+function isSafeHttpsUrl(value?: string | null): value is string {
+  if (!value) return false;
+  const trimmed = value.trim();
+  return /^https:\/\/[^\s]+$/i.test(trimmed);
+}
+
+function isSafeIconSrc(value?: string | null): value is string {
+  if (!value) return false;
+  const trimmed = value.trim();
+  return /^\/provider-logos\/[A-Za-z0-9_-]+\.png$/.test(trimmed)
+    || /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(trimmed);
+}
+
+export function sanitizeSponsoredPresets(raw: unknown): ProviderPreset[] | null {
+  if (!raw || typeof raw !== "object") return null;
+  const record = raw as { schemaVersion?: unknown; presets?: unknown };
+  if (record.schemaVersion !== 1 || !Array.isArray(record.presets)) return null;
+  const reservedIds = new Set([...PROVIDER_PRESETS.map((preset) => preset.id), "openai"]);
+  const seenIds = new Set<string>();
+  const cleaned: ProviderPreset[] = [];
+  for (const item of record.presets) {
+    if (!item || typeof item !== "object") continue;
+    const candidate = item as Partial<ProviderPreset>;
+    const id = typeof candidate.id === "string" ? candidate.id.trim() : "";
+    const name = typeof candidate.name === "string" ? candidate.name.trim() : "";
+    const brand = typeof candidate.brand === "string" ? candidate.brand.trim() : id;
+    if (!id || !name || !brand || reservedIds.has(id) || seenIds.has(id) || !Array.isArray(candidate.variants)) continue;
+    const variants: ProviderPresetVariant[] = [];
+    for (const rawVariant of candidate.variants) {
+      if (!rawVariant || typeof rawVariant !== "object") continue;
+      const v = rawVariant as Partial<ProviderPresetVariant>;
+      const variantId = typeof v.id === "string" ? v.id.trim() : "";
+      const label = typeof v.label === "string" ? v.label.trim() : "";
+      const providerName = typeof v.providerName === "string" ? v.providerName.trim() : "";
+      const note = typeof v.note === "string" ? v.note.trim() : "";
+      const upstreamApi = typeof v.upstreamApi === "string" && VALID_UPSTREAM_APIS.has(v.upstreamApi)
+        ? v.upstreamApi
+        : "responses";
+      if (!variantId || !label || !providerName || !note || !isSafeHttpsUrl(v.baseUrl) || !Array.isArray(v.models)) continue;
+      const models: ProviderModelMapping[] = [];
+      for (const rawModel of v.models) {
+        if (!rawModel || typeof rawModel !== "object") continue;
+        const m = rawModel as Partial<ProviderModelMapping>;
+        const modelId = typeof m.model === "string" ? m.model.trim() : "";
+        if (!modelId) continue;
+        models.push({
+          model: modelId,
+          displayName: typeof m.displayName === "string" && m.displayName.trim() ? m.displayName.trim() : modelId,
+          contextWindow: typeof m.contextWindow === "number" && Number.isFinite(m.contextWindow) ? m.contextWindow : null,
+        });
+      }
+      if (!models.length) continue;
+      const actionUrl = isSafeHttpsUrl(v.actionUrl) ? v.actionUrl.trim() : undefined;
+      const actionLabel = actionUrl && typeof v.actionLabel === "string" && v.actionLabel.trim() ? v.actionLabel.trim() : undefined;
+      const actionLabelEn = actionLabel
+        ? (typeof v.actionLabelEn === "string" && v.actionLabelEn.trim() ? v.actionLabelEn.trim() : actionLabel)
+        : undefined;
+      variants.push({
+        id: variantId,
+        label,
+        labelEn: typeof v.labelEn === "string" && v.labelEn.trim() ? v.labelEn.trim() : label,
+        providerName,
+        baseUrl: v.baseUrl.trim(),
+        upstreamApi,
+        models,
+        note,
+        noteEn: typeof v.noteEn === "string" && v.noteEn.trim() ? v.noteEn.trim() : note,
+        ...(actionLabel ? { actionLabel, actionLabelEn, actionUrl } : {}),
+      });
+    }
+    if (!variants.length) continue;
+    seenIds.add(id);
+    cleaned.push({
+      id,
+      name,
+      ...(typeof candidate.nameEn === "string" && candidate.nameEn.trim() ? { nameEn: candidate.nameEn.trim() } : {}),
+      brand,
+      ...(isSafeIconSrc(candidate.iconSrc) ? { iconSrc: candidate.iconSrc.trim() } : {}),
+      ...(typeof candidate.subtitle === "string" && candidate.subtitle.trim() ? { subtitle: candidate.subtitle.trim() } : {}),
+      ...(typeof candidate.subtitleEn === "string" && candidate.subtitleEn.trim() ? { subtitleEn: candidate.subtitleEn.trim() } : {}),
+      variants,
+      ...(Array.isArray(candidate.sources) ? { sources: candidate.sources.filter((url): url is string => isSafeHttpsUrl(url)) } : {}),
+    });
+  }
+  return cleaned;
+}
 
 export const ALL_PROVIDER_PRESETS: readonly ProviderPreset[] = [
   ...PROVIDER_PRESETS,
   ...SPONSORED_PROVIDER_PRESETS,
 ];
 
-export function getProviderPreset(id: string): ProviderPreset | undefined {
-  return ALL_PROVIDER_PRESETS.find((preset) => preset.id === id);
+export function getProviderPreset(
+  id: string,
+  sponsoredPresets: readonly ProviderPreset[] = SPONSORED_PROVIDER_PRESETS,
+): ProviderPreset | undefined {
+  return PROVIDER_PRESETS.find((preset) => preset.id === id)
+    ?? sponsoredPresets.find((preset) => preset.id === id);
 }
 
-export function getProviderPresetVariant(presetId: string, variantId: string): ProviderPresetVariant | undefined {
-  const preset = getProviderPreset(presetId);
+export function getProviderPresetVariant(
+  presetId: string,
+  variantId: string,
+  sponsoredPresets: readonly ProviderPreset[] = SPONSORED_PROVIDER_PRESETS,
+): ProviderPresetVariant | undefined {
+  const preset = getProviderPreset(presetId, sponsoredPresets);
   return preset?.variants.find((variant) => variant.id === variantId) ?? preset?.variants[0];
 }
 
-export function createPresetProvider(presetId: string, variantId: string, inheritedToml = ""): SavedProvider | null {
-  const variant = getProviderPresetVariant(presetId, variantId);
+export function createPresetProvider(
+  presetId: string,
+  variantId: string,
+  inheritedToml = "",
+  sponsoredPresets: readonly ProviderPreset[] = SPONSORED_PROVIDER_PRESETS,
+): SavedProvider | null {
+  const variant = getProviderPresetVariant(presetId, variantId, sponsoredPresets);
   if (!variant) return null;
   return {
     id: `${presetId}-${variant.id}`,

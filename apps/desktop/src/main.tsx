@@ -35,7 +35,16 @@ import { cx } from "./components/ui";
 import { appUpdater, isAppUpdateBusy, useAppUpdater } from "./appUpdater";
 import { providerProfilesMatch, type ProviderProfile } from "./providerProfiles";
 import { applyProviderRowOrder, orderProviderRows } from "./providerRowOrder";
-import { createPresetProvider, getProviderPreset, getProviderPresetVariant } from "./providerPresets";
+import {
+  SPONSORED_PROVIDER_PRESETS,
+  createPresetProvider,
+  getProviderPreset,
+  getProviderPresetVariant,
+  sanitizeSponsoredPresets,
+  type ProviderPreset,
+  type RemoteSponsoredPresetsCatalog,
+} from "./providerPresets";
+import { normalizeReleaseVersion, shouldAutoOpenUpdatePrompt } from "./updatePromptPolicy";
 import { validateProviderModelMappings } from "./components/ProviderModelMappings";
 import { createOfficialProfileMonitor } from "./officialProfileMonitor";
 import { BUNDLED_OFFICIAL_MODELS, INITIAL_OFFICIAL_MODEL, normalizeOfficialModels, type OfficialModelCatalog } from "./officialModels";
@@ -88,6 +97,7 @@ type Tab = AppTab;
 const LANG_KEY = "codexx.lang";
 const THEME_KEY = "codexx.theme";
 const STARTUP_WIZARD_SEEN_KEY = "codexx.startupWizardSeen";
+const SKIPPED_UPDATE_VERSION_KEY = "codexx.skippedUpdateVersion";
 const ACTIVE_PROVIDER_KEY = "codexx.activeProviderId";
 const PROMPT_INJECTION_MODE_KEY = "codexx.promptInjectionMode";
 const FALLBACK_GITHUB_REPO = "yynxxxxx/Codex-X";
@@ -778,6 +788,7 @@ function App() {
   const [providerCreationBase, setProviderCreationBase] = React.useState("");
   const [selectedPresetId, setSelectedPresetId] = React.useState("custom");
   const [selectedPresetVariantId, setSelectedPresetVariantId] = React.useState("");
+  const [sponsoredPresets, setSponsoredPresets] = React.useState<readonly ProviderPreset[]>(SPONSORED_PROVIDER_PRESETS);
   const [officialAuthDirty, setOfficialAuthDirty] = React.useState(false);
   const [activeProviderId, setActiveProviderId] = React.useState(() => readStorage(ACTIVE_PROVIDER_KEY) || "");
   const [savedPrompts, setSavedPrompts] = React.useState<SavedPrompt[]>([]);
@@ -786,6 +797,7 @@ function App() {
   const [aboutLoading, setAboutLoading] = React.useState(false);
   const [releaseInfo, setReleaseInfo] = React.useState<ReleaseInfo>({ status: "idle" });
   const [updatePromptOpen, setUpdatePromptOpen] = React.useState(false);
+  const [pendingAutoUpdateVersion, setPendingAutoUpdateVersion] = React.useState("");
   const [sessionStatus, setSessionStatus] = React.useState<SessionSyncStatus | null>(null);
   const [skillsMcpState, setSkillsMcpState] = React.useState<SkillsMcpState | null>(null);
   const [skillsMcpLoadError, setSkillsMcpLoadError] = React.useState("");
@@ -2613,7 +2625,13 @@ function App() {
             updateMethod: "native",
           });
           if (quiet) {
-            setToast(lang === "zh" ? `发现新版本 ${releaseTag}，可在概览页查看` : `New version ${releaseTag} is available`);
+            if (shouldAutoOpenUpdatePrompt({
+              latestVersion: releaseTag,
+              skippedVersion: readStorage(SKIPPED_UPDATE_VERSION_KEY),
+              modalBusy: false,
+            })) {
+              setPendingAutoUpdateVersion(releaseTag);
+            }
           } else {
             setUpdatePromptOpen(true);
           }
@@ -2649,7 +2667,13 @@ function App() {
       }
       if (update.hasUpdate) {
         if (quiet) {
-          setToast(lang === "zh" ? `发现新版本 ${update.latestVersion}，可在概览页查看` : `New version ${update.latestVersion} is available`);
+          if (shouldAutoOpenUpdatePrompt({
+            latestVersion: update.latestVersion,
+            skippedVersion: readStorage(SKIPPED_UPDATE_VERSION_KEY),
+            modalBusy: false,
+          })) {
+            setPendingAutoUpdateVersion(update.latestVersion);
+          }
         } else {
           setUpdatePromptOpen(true);
         }
@@ -2671,6 +2695,35 @@ function App() {
     autoUpdateCheckedRef.current = true;
     void checkForUpdates({ quiet: true });
   }, [aboutInfo, state, checkForUpdates]);
+
+  React.useEffect(() => {
+    if (!pendingAutoUpdateVersion) return;
+    const modalBusy = startupWizardOpen || deepLinkModalOpen || batchOfficialImportOpen || updatePromptOpen;
+    if (!shouldAutoOpenUpdatePrompt({
+      latestVersion: pendingAutoUpdateVersion,
+      skippedVersion: readStorage(SKIPPED_UPDATE_VERSION_KEY),
+      modalBusy,
+    })) {
+      if (!modalBusy) setPendingAutoUpdateVersion("");
+      return;
+    }
+    setPendingAutoUpdateVersion("");
+    setUpdatePromptOpen(true);
+  }, [pendingAutoUpdateVersion, startupWizardOpen, deepLinkModalOpen, batchOfficialImportOpen, updatePromptOpen]);
+
+  React.useEffect(() => {
+    let cancelled = false;
+    void invoke<RemoteSponsoredPresetsCatalog>("fetch_sponsored_presets")
+      .then((catalog) => {
+        if (cancelled) return;
+        const next = sanitizeSponsoredPresets(catalog);
+        if (next !== null) setSponsoredPresets(next);
+      })
+      .catch(() => {
+        // Offline or unreachable: keep bundled sponsored presets silently.
+      });
+    return () => { cancelled = true; };
+  }, []);
 
   React.useEffect(() => {
     if (!state || tab !== "instruction" || promptAutoRefreshAttemptedRef.current) return;
@@ -3185,9 +3238,9 @@ function App() {
   };
 
   const applyProviderPreset = (presetId: string, variantId: string) => {
-    const preset = getProviderPreset(presetId);
+    const preset = getProviderPreset(presetId, sponsoredPresets);
     if (!creatingProvider || !preset) return;
-    const variant = getProviderPresetVariant(presetId, variantId);
+    const variant = getProviderPresetVariant(presetId, variantId, sponsoredPresets);
     setSelectedPresetId(presetId);
     setSelectedPresetVariantId(variant?.id || "");
     resetAvailableProviderModels();
@@ -3200,7 +3253,7 @@ function App() {
     providerDraftRequestRef.current += 1;
     clearActionBusy("loadOfficialDraft");
     const inherited = newCustomProviderForm();
-    const draft = createPresetProvider(presetId, variantId, inherited.tomlConfig) || inherited;
+    const draft = createPresetProvider(presetId, variantId, inherited.tomlConfig, sponsoredPresets) || inherited;
     // Presets use the same full TOML base as Custom. The existing draft builder
     // updates provider fields while retaining common and extended settings.
     // Switching services still starts with an empty API key field.
@@ -3749,6 +3802,7 @@ function App() {
         || (aboutLoading ? (lang === "zh" ? "正在检测..." : "Detecting...") : undefined)}
       appVersion={aboutInfo?.appVersion}
       hasUpdate={Boolean(releaseInfo.hasUpdate)}
+      latestVersion={releaseInfo.latestVersion}
       updatePhase={updater.state.phase}
       onOpenUpdate={() => setUpdatePromptOpen(true)}
       isMacRuntime={isMacRuntime}
@@ -3841,6 +3895,15 @@ function App() {
         currentVersion={aboutInfo?.appVersion}
         latestVersion={releaseInfo.latestVersion}
         onClose={() => setUpdatePromptOpen(false)}
+        onSkipVersion={releaseInfo.latestVersion ? () => {
+          const normalized = normalizeReleaseVersion(releaseInfo.latestVersion);
+          if (normalized) writeStorage(SKIPPED_UPDATE_VERSION_KEY, normalized);
+          setPendingAutoUpdateVersion("");
+          setUpdatePromptOpen(false);
+          setToast(lang === "zh"
+            ? `已跳过 ${releaseInfo.latestVersion}，可在左下角或关于页随时更新`
+            : `Skipped ${releaseInfo.latestVersion}. Update anytime from the sidebar or About.`);
+        } : undefined}
         onUpdate={isNativeUpdateDialog ? updater.downloadAndInstall : undefined}
         onRetry={isNativeUpdateDialog ? async () => {
           if (updater.state.failure === "check") await checkForUpdates();
@@ -3922,6 +3985,7 @@ function App() {
                 copy={providerPageCopy}
                 mode={providerMode}
                 creatingProvider={creatingProvider}
+                sponsoredPresets={sponsoredPresets}
                 selectedPresetId={selectedPresetId}
                 selectedPresetVariantId={selectedPresetVariantId}
                 onPresetSelect={(id) => applyProviderPreset(id, "")}
