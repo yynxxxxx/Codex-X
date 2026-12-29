@@ -67,10 +67,14 @@ fn default_address() -> String {
     config::DEFAULT_LISTEN_ADDRESS.into()
 }
 
+const LEGACY_LOCAL_ROUTER_NAME: &str = "Codex-X Local Router";
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ProxyJournal {
     primary_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    display_name: Option<String>,
     provider_key: String,
     original_table: String,
     port: u16,
@@ -323,15 +327,34 @@ fn original_table(journal: &ProxyJournal) -> Result<Table> {
         .map(|doc| doc.as_table().clone())
         .map_err(|_| CodexxError::Config("直连配置备份无法读取，未覆盖当前配置".into()))
 }
+fn proxy_display_name(original: &Table, journal: &ProxyJournal) -> String {
+    if journal.official {
+        return "OpenAI".into();
+    }
+    journal
+        .display_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty() && *name != LEGACY_LOCAL_ROUTER_NAME)
+        .or_else(|| {
+            original
+                .get("name")
+                .and_then(Item::as_str)
+                .map(str::trim)
+                .filter(|name| !name.is_empty() && *name != LEGACY_LOCAL_ROUTER_NAME)
+        })
+        .or_else(|| {
+            let key = journal.provider_key.trim();
+            (!key.is_empty()).then_some(key)
+        })
+        .unwrap_or("Custom")
+        .to_owned()
+}
 fn proxy_table(original: &Table, journal: &ProxyJournal) -> Result<Table> {
     // The local transport is independent of upstream-specific auth commands,
     // query strings and transport extensions. Restore them from the journal.
     let mut table = Table::new();
-    table["name"] = value(if journal.official {
-        "OpenAI"
-    } else {
-        "Codex-X Local Router"
-    });
+    table["name"] = value(proxy_display_name(original, journal));
     table["base_url"] = value(journal_url(journal)?);
     table["wire_api"] = value("responses");
     table["supports_websockets"] = value(false);
@@ -444,6 +467,11 @@ fn restored_document(doc: &DocumentMut, journal: &ProxyJournal) -> Result<Docume
     for key in keys {
         let item = if matches!(key.as_str(), "base_url" | "experimental_bearer_token") {
             original.get(&key).cloned()
+        } else if key == "name"
+            && !journal.official
+            && live.get("name").and_then(Item::as_str) == Some(LEGACY_LOCAL_ROUTER_NAME)
+        {
+            original.get("name").cloned()
         } else {
             restore_projected_item(original.get(&key), live.get(&key), expected.get(&key))
         };
@@ -945,8 +973,14 @@ fn attach_route(dir: &Path, record: &mut Record, runtime: &mut Running) -> Resul
     let mut original_doc = DocumentMut::new();
     *original_doc.as_table_mut() = original.clone().unwrap_or_default();
     runtime.proxy.validate_configuration(&routes, &options)?;
+    let display_name = primary
+        .official
+        .is_none()
+        .then(|| primary.name.trim().to_owned())
+        .filter(|name| !name.is_empty() && name != LEGACY_LOCAL_ROUTER_NAME);
     let journal = ProxyJournal {
         primary_id: primary.id,
+        display_name,
         provider_key: key.clone(),
         original_table: original_doc.to_string(),
         port: runtime.proxy.port(),
@@ -1511,6 +1545,79 @@ pub(crate) fn recover_stale_route(config_dir: Option<String>) -> Result<()> {
     }
     Ok(())
 }
+fn sync_active_display_name(dir: &Path, record: &mut Record, runtime: &mut Running) -> Result<()> {
+    let Some(journal) = runtime.journal.as_ref() else {
+        return Ok(());
+    };
+    if journal.official {
+        return Ok(());
+    }
+    let Some(primary) = current_route(dir)? else {
+        return Ok(());
+    };
+    if primary.official.is_some() || primary.id != journal.primary_id {
+        return Ok(());
+    }
+    let desired = primary.name.trim();
+    if desired.is_empty() || desired == LEGACY_LOCAL_ROUTER_NAME {
+        return Ok(());
+    }
+    let (_, probe_doc) = read_document(dir)?;
+    if !selected_owned_route(&probe_doc, journal) {
+        return Ok(());
+    }
+    let probe_live_name = provider_table(&probe_doc, &journal.provider_key)
+        .and_then(|table| table.get("name"))
+        .and_then(Item::as_str);
+    if probe_live_name == Some(desired) && journal.display_name.as_deref() == Some(desired) {
+        return Ok(());
+    }
+    let _guard = acquire_live_config_lock(dir)?;
+    let (before, mut doc) = read_document(dir)?;
+    let Some(journal) = runtime.journal.as_mut() else {
+        return Ok(());
+    };
+    if !selected_owned_route(&doc, journal) {
+        return Ok(());
+    }
+    let mut original = original_table(journal)?;
+    let installed_name = proxy_display_name(&original, journal);
+    let live_name = provider_table(&doc, &journal.provider_key)
+        .and_then(|table| table.get("name"))
+        .and_then(Item::as_str);
+    if live_name != Some(installed_name.as_str()) && live_name != Some(LEGACY_LOCAL_ROUTER_NAME) {
+        return Ok(());
+    }
+    if original.contains_key("name") {
+        original["name"] = value(desired);
+    }
+    let mut original_doc = DocumentMut::new();
+    *original_doc.as_table_mut() = original;
+    let mut next = journal.clone();
+    next.display_name = Some(desired.to_owned());
+    next.original_table = original_doc.to_string();
+    if let Some(table) = doc
+        .get_mut("model_providers")
+        .and_then(Item::as_table_mut)
+        .and_then(|providers| providers.get_mut(&next.provider_key))
+        .and_then(Item::as_table_mut)
+    {
+        table["name"] = value(desired);
+    }
+    let previous = record.clone();
+    save_journal(record, next.clone());
+    save_record(dir, record)?;
+    if let Err(error) = atomic_write_if_unchanged(
+        &crate::config_path(dir),
+        before.as_deref(),
+        doc.to_string().as_bytes(),
+    ) {
+        let _ = save_record(dir, &previous);
+        return Err(error);
+    }
+    *journal = next;
+    Ok(())
+}
 fn refresh_routes_locked(dir: &Path, record: &mut Record, runtime: &mut Running) -> Result<()> {
     inspect_external_change(dir, record, runtime)?;
     if runtime.journal.is_none() {
@@ -1519,7 +1626,10 @@ fn refresh_routes_locked(dir: &Path, record: &mut Record, runtime: &mut Running)
     match route_plan(dir, &record.settings)
         .and_then(|(routes, options)| update_runtime(runtime, routes, options))
     {
-        Ok(()) => Ok(()),
+        Ok(()) => {
+            let _ = sync_active_display_name(dir, record, runtime);
+            Ok(())
+        }
         Err(error) => {
             if runtime
                 .journal
@@ -1729,6 +1839,8 @@ fn record_selection(
     *original.as_table_mut() = table;
     let mut next = journal.clone();
     next.primary_id = provider.id.clone();
+    next.display_name = Some(provider.provider_name.trim().to_owned())
+        .filter(|name| !name.is_empty() && name != LEGACY_LOCAL_ROUTER_NAME);
     next.requires_conversion =
         UpstreamApi::from_provider(provider.upstream_api.as_deref(), &provider.wire_api)?
             .requires_routing();
@@ -1745,6 +1857,7 @@ fn record_selection(
         .and_then(|providers| providers.get_mut(&next.provider_key))
         .and_then(Item::as_table_mut)
         .expect("owned table");
+    table["name"] = value(proxy_display_name(original.as_table(), &next));
     if table.get("http_headers").is_none() {
         table["http_headers"] = Item::Table(Table::new());
     }

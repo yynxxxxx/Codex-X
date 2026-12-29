@@ -92,7 +92,7 @@ test("sponsored Codecat AI preset exposes dedicated endpoint, CTA link, and both
 
   const responsesDraft = createPresetProvider("codecat", "default", 'approval_policy = "on-request"\n');
   assert.equal(responsesDraft.providerName, "Codecat AI");
-  assert.equal(responsesDraft.baseUrl, "https://api.catgw.com/v1");
+  assert.equal(responsesDraft.baseUrl, "https://api.codecat.fun/v1");
   assert.equal(responsesDraft.model, "gpt-6.3-astra");
   assert.equal(responsesDraft.wireApi, "responses");
   assert.equal(responsesDraft.upstreamApi, "responses");
@@ -101,7 +101,7 @@ test("sponsored Codecat AI preset exposes dedicated endpoint, CTA link, and both
 
   const claudeDraft = createPresetProvider("codecat", "claude");
   assert.equal(claudeDraft.providerName, "Codecat AI (Claude)");
-  assert.equal(claudeDraft.baseUrl, "https://api.catgw.com/v1");
+  assert.equal(claudeDraft.baseUrl, "https://api.codecat.fun/v1");
   assert.equal(claudeDraft.model, "claude-opus-5-6");
   assert.equal(claudeDraft.wireApi, "responses");
   assert.equal(claudeDraft.upstreamApi, "anthropic_messages");

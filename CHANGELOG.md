@@ -2,6 +2,16 @@
 
 记录 Codex-X 的新功能、体验改进和问题修复。
 
+## [v0.3.39] - 2026-12-29
+
+- 修复开启本地路由接管后，Codex 左下角供应商名称固定显示为「Codex-X Local Router」的问题，现正常显示该供应商在 Codex-X 中的名称（若 Codex 已处于运行状态，切换或升级后重启一次 Codex 即可刷新显示）。
+- Codecat AI 供应商预设的默认接口地址恢复为 `https://api.codecat.fun/v1`（此前已保存 Codecat 供应商的用户如需更换地址，可在编辑页修改 Base URL 或重新应用预设）。
+
+**Windows 安装说明**
+
+- MSI 用户可直接在软件内检查更新。旧 EXE 用户请先卸载 EXE 版，保留应用数据，再安装 MSI，之后继续在线更新。
+- 如果提示“智能应用控制已阻止此应用”，确认安装包来自本仓库后，打开 **Windows 安全中心 → 应用和浏览器控制 → 智能应用控制设置 → 关闭**，再重新安装或启动。此操作会关闭该项系统防护。[微软设置说明](https://support.microsoft.com/zh-cn/windows/security/windows-security/app-browser-control-in-the-windows-security-app)
+
 ## [v0.3.38] - 2026-12-27
 
 - 供应商管理新增「第三方 API 供应商推荐」分组与 Codecat AI 预设（支持 OpenAI Responses 与 Claude Messages 一键预填，并提供快捷获取 API Key 入口）。

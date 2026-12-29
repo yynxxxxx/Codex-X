@@ -297,7 +297,11 @@ fn queue_and_tuning_updates_keep_the_endpoint_and_update_all_parameters() {
     let new_port = free_port();
     rebound.listen_port = new_port;
     let rebound_status = save_settings(fixture.scope(), rebound).unwrap();
-    assert!(rebound_status.running && rebound_status.takeover_active && rebound_status.auto_failover_active);
+    assert!(
+        rebound_status.running
+            && rebound_status.takeover_active
+            && rebound_status.auto_failover_active
+    );
     assert_eq!(rebound_status.settings.listen_port, new_port);
     assert!(fixture.text().contains(&format!(":{new_port}/v1")));
 }
@@ -1303,9 +1307,7 @@ struct MockUpstream {
 }
 
 impl MockUpstream {
-    fn start(
-        handler: impl Fn(&str, &serde_json::Value) -> (u16, String) + Send + 'static,
-    ) -> Self {
+    fn start(handler: impl Fn(&str, &serde_json::Value) -> (u16, String) + Send + 'static) -> Self {
         use std::io::{BufRead, BufReader, Read, Write};
         let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
         listener.set_nonblocking(true).unwrap();
@@ -1648,4 +1650,114 @@ fn end_to_end_anthropic_400_and_local_conversion_error_do_not_fail_over_to_opena
     assert_eq!(status.runtime.failover_count, 0);
     assert_eq!(status.runtime.providers[0].state, "closed");
     assert_eq!(status.runtime.providers[0].failed_requests, 0);
+}
+
+#[test]
+fn local_router_takeover_displays_codex_x_provider_name_across_switches_and_renames() {
+    let _guard = crate::app_db::test_db_guard();
+    let mut fixture = Fixture::new();
+    fixture.providers[0].provider_name = "Codecat Relay".into();
+    crate::providers::save_active_provider_inner(fixture.providers[0].clone(), fixture.scope())
+        .unwrap();
+    fixture.providers[1].provider_name = "Backup Relay".into();
+    fixture.providers[1] =
+        crate::providers::save_provider_inner(fixture.providers[1].clone()).unwrap();
+
+    // 1. Enabling takeover writes the saved Codex-X provider name, never "Codex-X Local Router".
+    fixture.enable();
+    assert_eq!(
+        parsed(&fixture)["model_providers"]["custom"]["name"].as_str(),
+        Some("Codecat Relay")
+    );
+
+    // 2. Automatic failover selection updates live config.toml to the promoted provider's name.
+    {
+        let mut runtimes = lock_manager().unwrap();
+        let runtime = runtimes.get(&fixture.dir).unwrap();
+        let notice = SelectionNotice {
+            dir: fixture.dir.clone(),
+            instance_id: runtime.instance_id,
+            token: runtime.token.clone(),
+            event: ProxySelectionEvent {
+                model: None,
+                provider_id: fixture.providers[1].id.clone(),
+                revision: runtime.proxy.revision(),
+            },
+        };
+        record_selection(notice, &mut runtimes).unwrap();
+    }
+    assert_eq!(
+        parsed(&fixture)["model_providers"]["custom"]["name"].as_str(),
+        Some("Backup Relay")
+    );
+
+    // 3. Renaming the active saved provider syncs live config.toml and restores cleanly.
+    fixture.providers[1].provider_name = "Backup Relay Renamed".into();
+    fixture.providers[1] =
+        crate::providers::save_provider_inner(fixture.providers[1].clone()).unwrap();
+    refresh_saved_routes().unwrap();
+    assert_eq!(
+        parsed(&fixture)["model_providers"]["custom"]["name"].as_str(),
+        Some("Backup Relay Renamed")
+    );
+
+    // 4. Manual switch under with_provider_change updates live config.toml immediately.
+    with_provider_change(fixture.scope(), || {
+        crate::providers::activate_saved_provider_inner(
+            fixture.scope(),
+            fixture.providers[0].id.clone(),
+        )
+    })
+    .unwrap();
+    assert_eq!(
+        parsed(&fixture)["model_providers"]["custom"]["name"].as_str(),
+        Some("Codecat Relay")
+    );
+
+    stop(&fixture);
+    assert_eq!(
+        parsed(&fixture)["model_providers"]["custom"]["name"].as_str(),
+        Some("Codecat Relay")
+    );
+}
+
+#[test]
+fn legacy_local_router_placeholder_name_heals_back_to_original_provider_name() {
+    let _guard = crate::app_db::test_db_guard();
+    let mut fixture = Fixture::new();
+    fixture.providers[0].provider_name = "My Custom Relay".into();
+    fixture.providers[0].upstream_api = Some("chat_completions".into());
+    crate::providers::save_active_provider_inner(fixture.providers[0].clone(), fixture.scope())
+        .unwrap();
+
+    let mut settings = fixture.settings();
+    settings.auto_failover_enabled = false;
+    save_settings(fixture.scope(), settings).unwrap();
+
+    // Simulate a pre-fix overlay & journal persisted on disk with "Codex-X Local Router"
+    // and no `displayName` field in `ProxyJournal`.
+    shutdown_all().unwrap();
+    SHUTTING_DOWN.store(false, Ordering::Release);
+    let mut legacy_doc = parsed(&fixture);
+    legacy_doc["model_providers"]["custom"]["name"] = value("Codex-X Local Router");
+    fs::write(crate::config_path(&fixture.dir), legacy_doc.to_string()).unwrap();
+    let mut legacy_record = load_record(&fixture.dir).unwrap();
+    for journal in &mut legacy_record.journals {
+        journal.display_name = None;
+    }
+    save_record(&fixture.dir, &legacy_record).unwrap();
+
+    // Direct unwrap must immediately recover "My Custom Relay", not treat the legacy placeholder as a user edit.
+    let unwrapped = direct_document(&fixture.dir, &parsed(&fixture)).unwrap();
+    assert_eq!(
+        unwrapped["model_providers"]["custom"]["name"].as_str(),
+        Some("My Custom Relay")
+    );
+
+    // Re-initializing routing on startup must rewrite live config.toml to "My Custom Relay".
+    initialize().unwrap();
+    assert_eq!(
+        parsed(&fixture)["model_providers"]["custom"]["name"].as_str(),
+        Some("My Custom Relay")
+    );
 }

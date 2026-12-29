@@ -1,6 +1,6 @@
 [package]
 name = "codex-x"
-version = "0.3.38"
+version = "0.3.39"
 description = "Codex Switch & Instruct desktop manager"
 authors = ["yynxxxxx"]
 license = "MIT"

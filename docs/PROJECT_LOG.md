@@ -8,6 +8,17 @@
 
 日志不得包含 Token、认证文件内容、用户数据或仅适用于某台电脑的隐私路径。
 
+## 2026-12-29：v0.3.39 本地路由显示名称修复与 Codecat 预设地址恢复
+
+- **本地路由接管保留供应商显示名称（`failover/controller.rs`、`failover/tests.rs`）**：
+  - 此前 `proxy_table()` 对所有非官方供应商固定写入 `name = "Codex-X Local Router"`，导致开启本地路由接管（故障转移或协议转换）后，OpenAI Codex 桌面端读取 `[model_providers.custom].name` 时左下角一律显示 `Codex-X Local Router`。
+  - `ProxyJournal` 新增可选字段 `display_name`（向后兼容旧 `record_json`），`attach_route`、`proxy_table` 改为写入当前供应商在 Codex-X 中的 `provider_name`（官方账号仍保持 `"OpenAI"`）；`record_selection` 在自动故障转移切换至备用供应商时同步更新 `config.toml` 的 `name`；`refresh_routes_locked` 新增 `sync_active_display_name` 在后台保存/同步重命名时同步在线配置（若用户已在外部手动修改 `config.toml` 的 `name` 则保留外部修改）。
+  - `restored_document` 兼容识别旧版写入的 `"Codex-X Local Router"` 占位符并还原为 `original_table` 中的真实供应商名称，避免协议转换路由重启恢复时将旧占位符误判为外部手改名称。
+- **Codecat AI 预设接口地址恢复（`providerPresets.ts`、`tests/providerPresets.test.mjs`）**：将 Codecat AI 预设（OpenAI Responses 与 Claude Messages 两个变体）的默认 `baseUrl` 从 `https://api.catgw.com/v1` 改回 `https://api.codecat.fun/v1`。
+- **发布前验证（macOS arm64 本地）**：
+  - `node --test apps/desktop/tests/providerPresets.test.mjs`、`typecheck`、`build:renderer` 均通过。
+  - `cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml failover`（131 项）与 `providers::`（191 项）及 `cargo clippy` 检查通过。
+
 ## 2026-12-27：v0.3.38 发布准备与回归验证
 
 - **第三方 API 供应商推荐与 Codecat AI 预设**：`providerPresets.ts` 新增 `SPONSORED_PROVIDER_PRESETS` 与 `ALL_PROVIDER_PRESETS`，加入 Codecat AI 预设（OpenAI Responses / Claude Messages 双协议变体、专属 API 入口与快捷获取 API Key 跳转，图标 `apps/desktop/public/provider-logos/codecat.png`）；`ProviderPresetPicker.tsx` / `ProvidersPage.tsx` 新增「第三方 API 供应商推荐」/「Recommended API Providers」分组及外部链接触发。
