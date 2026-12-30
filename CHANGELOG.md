@@ -2,6 +2,15 @@
 
 记录 Codex-X 的新功能、体验改进和问题修复。
 
+## [v1.3.41] - 2026-12-30
+
+- 修复 Windows 在管理员权限桌面环境下点击「重启 Codex」后无法重新打开 Microsoft Store 版 Codex 的问题；仍会校验同一用户、会话和官方安装身份。
+
+**Windows 安装说明**
+
+- MSI 用户可直接在软件内检查更新。旧 EXE 用户请先卸载 EXE 版，保留应用数据，再安装 MSI，之后继续在线更新。
+- 如果提示“智能应用控制已阻止此应用”，确认安装包来自本仓库后，打开 **Windows 安全中心 → 应用和浏览器控制 → 智能应用控制设置 → 关闭**，再重新安装或启动。此操作会关闭该项系统防护。[微软设置说明](https://support.microsoft.com/zh-cn/windows/security/windows-security/app-browser-control-in-the-windows-security-app)
+
 ## [v1.3.40] - 2026-12-30
 
 - 「添加新供应商 → 第三方 API 供应商推荐」新增 88API 与 PatewayAI 预设，一键预填接口地址、常用模型并提供快捷获取 API Key 入口；推荐供应商列表支持在线同步更新，离线时保留内置列表。
