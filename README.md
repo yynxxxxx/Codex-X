@@ -53,20 +53,20 @@
   </tr>
   <tr>
     <td width="190" align="center" valign="middle">
-      <a href="https://codecat.fun/register?aff=CODEXXGH"><img src="docs/sponsors/codecat.png" width="44" height="44" align="middle" alt="" />&nbsp; <strong>Codecat AI</strong></a>
+      <a href="https://anwenmao.com/?aff=CODEXXGH"><img src="docs/sponsors/codecat.png" width="44" height="44" align="middle" alt="安稳猫 API" />&nbsp; <strong>安稳猫 API</strong></a>
     </td>
     <td valign="middle">
-      感谢 <strong>Codecat AI</strong> 赞助 Codex-X！专为 AI 编程打造的多模型 API 平台，ChatGPT / Codex 低至 0.9 折，支持 Claude、Gemini、DeepSeek、Grok 等主流模型。一键轻松接入 Codex、Claude Code、OpenCode。国内直连，无需 Plus 订阅及外币信用卡。企业级专线，满血不降智，按量计费、失败不扣费、余额不过期。注册领 ¥3，进群再领 ¥3，充值加赠 5%。
-      <br /><a href="https://codecat.fun/register?aff=CODEXXGH">前往 Codecat 免费试用</a>
+      感谢 <strong>安稳猫 API</strong> 赞助 Codex-X！用 AI，图个安稳。专为 AI 编程打造的多模型 API 平台，支持 GPT、Claude、Gemini、DeepSeek 等主流模型，轻松接入 Codex、Claude Code、OpenCode 等编程工具。国内直连，无需 Plus 订阅及外币信用卡。满血不降智，多线路自动切换，高缓存命中，按量计费、失败不扣费、余额永久有效。注册领 ¥3，进群再领 ¥3，充值加赠 5%。
+      <br /><a href="https://anwenmao.com/?aff=CODEXXGH">前往安稳猫 API 免费领取 ¥6 体验金</a>
     </td>
   </tr>
   <tr>
     <td width="190" align="center" valign="middle">
-      <a href="https://88api.net/sign-up?aff=beDp"><img src="docs/sponsors/88api.png" width="144" height="60" alt="88API Token聚合平台" /><br /><strong>88API Token聚合平台</strong></a>
+      <a href="https://88api.net/sign-up?aff=WLLB"><img src="docs/sponsors/88api.png" width="144" height="60" alt="88API Token聚合平台" /><br /><strong>88API Token聚合平台</strong></a>
     </td>
     <td valign="middle">
       感谢 <strong>88API Token聚合平台</strong> 赞助了本项目！88API 是一家由香港企业运营并且主要面向开发者、创作者与 AI 应用用户的一站式多模型 API 平台，通过统一接口接入文本、图片、语音和视频模型，覆盖 AI 编程、智能翻译、内容创作、配音、图像生成、视频生成等常见工作流。系统 Provider中自由添加并切换，支持国际主流付款方式，可提供发票，提供企业级稳定服务。
-      <br /><a href="https://88api.net/sign-up?aff=beDp">前往 88API 注册试用</a>
+      <br /><a href="https://88api.net/sign-up?aff=WLLB">前往 88API 注册试用</a>
     </td>
   </tr>
   <tr>
