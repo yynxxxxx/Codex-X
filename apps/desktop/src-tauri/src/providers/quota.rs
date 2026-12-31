@@ -215,12 +215,19 @@ fn window(id: &str, raw: RawWindow, checked_at: DateTime<Utc>) -> OfficialQuotaW
         .used_percent
         .filter(|value| value.is_finite())
         .map(|value| value.clamp(0.0, 100.0));
+    // A reset more than a year from the check is not a quota window; it is
+    // a millisecond/negative/garbage value, and reads as unknown instead
+    // of inventing a date in 1969 or year 56971.
+    const MAX_RESET_DISTANCE_SECONDS: i64 = 366 * 24 * 60 * 60;
     let resets_at = raw
         .reset_at
+        .filter(|seconds| {
+            seconds.abs_diff(checked_at.timestamp()) <= MAX_RESET_DISTANCE_SECONDS as u64
+        })
         .and_then(|seconds| DateTime::from_timestamp(seconds, 0))
         .or_else(|| {
             raw.reset_after_seconds
-                .filter(|seconds| *seconds >= 0)
+                .filter(|seconds| (0..=MAX_RESET_DISTANCE_SECONDS).contains(seconds))
                 .and_then(ChronoDuration::try_seconds)
                 .and_then(|duration| checked_at.checked_add_signed(duration))
         })
@@ -599,6 +606,24 @@ mod tests {
             checked_at(),
         );
         assert_eq!(now.resets_at.as_deref(), Some("2026-09-09T03:00:00+00:00"));
+        // Millisecond or negative reset_at values are not dates the UI can
+        // show; they must read as unknown, not year 56971 or 1969.
+        for raw in [
+            RawWindow {
+                reset_at: Some(checked_at().timestamp_millis()),
+                ..Default::default()
+            },
+            RawWindow {
+                reset_at: Some(-1),
+                ..Default::default()
+            },
+            RawWindow {
+                reset_after_seconds: Some(10 * 366 * 24 * 60 * 60),
+                ..Default::default()
+            },
+        ] {
+            assert!(window("primary", raw, checked_at()).resets_at.is_none());
+        }
     }
 
     #[test]

@@ -261,6 +261,30 @@ fn namespace_and_custom_tools_restore_original_codex_shapes() {
 }
 
 #[test]
+fn float_token_counts_are_not_read_as_zero() {
+    // Some relays report usage counts as JSON floats; they are not zero.
+    let prepared = prepared(
+        UpstreamApi::ChatCompletions,
+        json!({"model":"fixture","input":"x"}),
+    );
+    let body = json!({"id":"chat-2","choices":[{"finish_reason":"stop","message":{"content":"ok"}}],"usage":{"prompt_tokens":1200.0,"completion_tokens":34.9,"prompt_tokens_details":{"cached_tokens":100.0}}});
+    let converted = convert_response(
+        UpstreamApi::ChatCompletions,
+        &body,
+        &prepared.context,
+        "fixture",
+    )
+    .unwrap();
+    assert_eq!(converted["usage"]["input_tokens"], 1200);
+    assert_eq!(converted["usage"]["output_tokens"], 34);
+    assert_eq!(converted["usage"]["total_tokens"], 1234);
+    assert_eq!(
+        converted["usage"]["input_tokens_details"]["cached_tokens"],
+        100
+    );
+}
+
+#[test]
 fn chat_sse_crosses_utf8_crlf_and_fragmented_function_json() {
     let context = prepared(
         UpstreamApi::ChatCompletions,
