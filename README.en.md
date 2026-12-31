@@ -71,11 +71,11 @@
   </tr>
   <tr>
     <td width="190" align="center" valign="middle">
-      <a href="https://pateway.ai/?ch=xnyxzo"><img src="docs/sponsors/pateway.png" width="144" height="60" alt="PatewayAI" /><br /><strong>PatewayAI</strong></a>
+      <a href="https://pateway.ai/?ch=1j34s7z"><img src="docs/sponsors/pateway.png" width="144" height="60" alt="PatewayAI" /><br /><strong>PatewayAI</strong></a>
     </td>
     <td valign="middle">
       Thanks to <strong>PatewayAI</strong> for sponsoring Codex-X! PatewayAI is an API relay service tailored for seasoned AI developers. It offers full-fledged support for Claude and Codex model families. All models are sourced from high-quality official channels with no diluted or counterfeit outputs. Transparent billing details are available for full traceability. Enjoy rates as low as 95% off official pricing. Sign up via this link to receive trial credits, and stay tuned for periodic promotional campaigns to earn free credits. The platform also delivers enterprise-grade concurrency capacity, a dedicated admin dashboard, formal contracts and invoicing support. Earn up to $150 in mutual referral bonuses.
-      <br /><a href="https://pateway.ai/?ch=xnyxzo">Try PatewayAI for Free</a>
+      <br /><a href="https://pateway.ai/?ch=1j34s7z">Try PatewayAI for Free</a>
     </td>
   </tr>
 </table>
