@@ -105,12 +105,15 @@ export function BatchOfficialImportModal({
     if (!files?.length) return;
     setError("");
     const collected: BatchOfficialImportCandidate[] = [];
+    const encoder = new TextEncoder();
+    let collectedBytes = 0;
     try {
       for (const file of Array.from(files)) {
         if (file.size > MAX_BATCH_IMPORT_BYTES) {
           throw new OfficialAuthImportError("too_large");
         }
         const text = await file.text();
+        const before = collected.length;
         try {
           collected.push(...extractBatchOfficialAuthCandidates(text, file.name));
         } catch (err) {
@@ -122,13 +125,20 @@ export function BatchOfficialImportModal({
         if (collected.length > MAX_BATCH_IMPORT_ITEMS) {
           throw new OfficialAuthImportError("too_many_items");
         }
-      }
-      const encoder = new TextEncoder();
-      if (collected.reduce((sum, item) => sum + encoder.encode(item.authJson).byteLength, 0) > MAX_BATCH_IMPORT_BYTES) {
-        throw new OfficialAuthImportError("too_large");
+        // Check the aggregate bound as candidates are collected, so a large
+        // selection is refused before every file's text is held at once.
+        for (const item of collected.slice(before)) {
+          collectedBytes += encoder.encode(item.authJson).byteLength;
+          if (collectedBytes > MAX_BATCH_IMPORT_BYTES) {
+            throw new OfficialAuthImportError("too_large");
+          }
+        }
       }
       await runPreview(collected);
     } catch (err) {
+      // A refused selection must not leave an earlier preview importable.
+      setCandidates([]);
+      setPreview(null);
       setError(importErrorMessage(err));
     } finally {
       if (fileRef.current) fileRef.current.value = "";
@@ -140,6 +150,8 @@ export function BatchOfficialImportModal({
       const parsed = extractBatchOfficialAuthCandidates(pasteText, "pasted.json");
       await runPreview(parsed);
     } catch (err) {
+      setCandidates([]);
+      setPreview(null);
       setError(importErrorMessage(err));
     }
   };

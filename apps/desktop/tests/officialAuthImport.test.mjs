@@ -45,3 +45,13 @@ test("batch import enforces the native item and byte bounds before preview", () 
   assert.throws(() => extractBatchOfficialAuthCandidates(oversized), { code: "too_large" });
   assert.equal(extractBatchOfficialAuthCandidates(JSON.stringify([auth, auth])).length, 2);
 });
+test("batch modal checks aggregate bytes while collecting and clears a stale preview on refusal", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const modal = await readFile(new URL("../src/components/BatchOfficialImportModal.tsx", import.meta.url), "utf8");
+  const collect = modal.slice(modal.indexOf("const handleFilesSelected"), modal.indexOf("const handleParsePaste"));
+  // The running total is checked inside the file loop, before preview runs.
+  assert.ok(collect.indexOf("collectedBytes > MAX_BATCH_IMPORT_BYTES") > -1);
+  assert.ok(collect.indexOf("collectedBytes > MAX_BATCH_IMPORT_BYTES") < collect.indexOf("await runPreview(collected)"));
+  // Both refusal paths drop the earlier candidates/preview.
+  assert.equal(modal.match(/setCandidates\(\[\]\);\s*\n\s*setPreview\(null\);/g)?.length >= 2, true);
+});
