@@ -49,9 +49,23 @@ test("batch modal checks aggregate bytes while collecting and clears a stale pre
   const { readFile } = await import("node:fs/promises");
   const modal = await readFile(new URL("../src/components/BatchOfficialImportModal.tsx", import.meta.url), "utf8");
   const collect = modal.slice(modal.indexOf("const handleFilesSelected"), modal.indexOf("const handleParsePaste"));
-  // The running total is checked inside the file loop, before preview runs.
-  assert.ok(collect.indexOf("collectedBytes > MAX_BATCH_IMPORT_BYTES") > -1);
-  assert.ok(collect.indexOf("collectedBytes > MAX_BATCH_IMPORT_BYTES") < collect.indexOf("await runPreview(collected)"));
-  // Both refusal paths drop the earlier candidates/preview.
-  assert.equal(modal.match(/setCandidates\(\[\]\);\s*\n\s*setPreview\(null\);/g)?.length >= 2, true);
+  // The running total is checked inside the file loop body itself, not
+  // merely somewhere before preview runs: moving it after the loop (so
+  // every file is read and held first) must fail this test.
+  const loopStart = collect.indexOf("for (const file of Array.from(files))");
+  assert.ok(loopStart > -1);
+  let depth = 0, loopEnd = -1;
+  for (let i = collect.indexOf("{", loopStart); i < collect.length; i++) {
+    if (collect[i] === "{") depth++;
+    else if (collect[i] === "}" && --depth === 0) { loopEnd = i; break; }
+  }
+  assert.ok(loopEnd > loopStart);
+  const loopBody = collect.slice(loopStart, loopEnd);
+  assert.ok(loopBody.includes("collectedBytes > MAX_BATCH_IMPORT_BYTES"));
+  // Each refusal handler drops the earlier candidates/preview on its own;
+  // the resetAll() cleanup elsewhere must not satisfy either assertion.
+  const paste = modal.slice(modal.indexOf("const handleParsePaste"), modal.indexOf("const updateCandidateName"));
+  for (const handler of [collect, paste]) {
+    assert.match(handler, /catch \(err\) \{\s*(?:\/\/[^\n]*\n\s*)*setCandidates\(\[\]\);\s*\n\s*setPreview\(null\);/);
+  }
 });
