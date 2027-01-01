@@ -314,9 +314,11 @@ function Emit($result) {
 // Ask the actual desktop Explorer to activate the registered Store app. Creating
 // a new Shell.Application object and launching directly can inherit elevation.
 // Bind to the desktop view, and require its token to belong to this same user
-// and session without elevation before any existing Codex process is closed.
+// and session before any existing Codex process is closed. A high-integrity
+// desktop is accepted only for an already elevated restart; the identity and
+// session checks remain mandatory.
 const DESKTOP_SHELL: &str = r#"
-function DesktopShell {
+function DesktopShell([bool]$allowElevated=$false) {
   Add-Type -TypeDefinition @'
 using System;
 using System.ComponentModel;
@@ -332,7 +334,7 @@ public static class CodexDesktopShellIdentity {
   [DllImport("advapi32.dll")] static extern IntPtr GetSidSubAuthorityCount(IntPtr sid);
   [DllImport("advapi32.dll")] static extern IntPtr GetSidSubAuthority(IntPtr sid, uint index);
   [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
-  public static IntPtr Verify() {
+  public static IntPtr Verify(bool allowElevated) {
     IntPtr window=GetShellWindow(); uint pid;
     if (window==IntPtr.Zero || GetWindowThreadProcessId(window,out pid)==0 || pid==0)
       throw new InvalidOperationException("No interactive Windows desktop shell is available.");
@@ -349,7 +351,7 @@ public static class CodexDesktopShellIdentity {
         }
         uint elevated,needed;
         if (!GetTokenInformation(token,20,out elevated,4,out needed)) throw new Win32Exception(Marshal.GetLastWin32Error());
-        if (elevated!=0) throw new InvalidOperationException("The desktop shell is elevated.");
+        if (elevated!=0 && !allowElevated) throw new InvalidOperationException("The desktop shell is elevated.");
         GetTokenBuffer(token,25,IntPtr.Zero,0,out needed);
         if (needed==0) throw new Win32Exception(Marshal.GetLastWin32Error());
         IntPtr label=Marshal.AllocHGlobal((int)needed);
@@ -359,8 +361,11 @@ public static class CodexDesktopShellIdentity {
           byte count=Marshal.ReadByte(GetSidSubAuthorityCount(sid));
           if (count==0) throw new InvalidOperationException("The desktop shell has no integrity level.");
           int integrity=Marshal.ReadInt32(GetSidSubAuthority(sid,(uint)(count-1)));
-          if (integrity<0x2000 || integrity>=0x3000)
-            throw new InvalidOperationException("The desktop shell does not have medium integrity.");
+          int upperBound=allowElevated ? 0x4000 : 0x3000;
+          if (integrity<0x2000 || integrity>=upperBound)
+            throw new InvalidOperationException(allowElevated
+              ? "The desktop shell does not have a supported integrity level."
+              : "The desktop shell does not have medium integrity.");
         } finally { Marshal.FreeHGlobal(label); }
       } finally { CloseHandle(token); }
     }
@@ -368,7 +373,7 @@ public static class CodexDesktopShellIdentity {
   }
 }
 '@ | Out-Null
-  $expected=[CodexDesktopShellIdentity]::Verify()
+  $expected=[CodexDesktopShellIdentity]::Verify($allowElevated)
   $windows=(New-Object -ComObject Shell.Application).Windows()
   $handle=0
   $desktop=$windows.FindWindowSW(0,0,8,[ref]$handle,1)
@@ -377,7 +382,7 @@ public static class CodexDesktopShellIdentity {
   }
   $shell=$desktop.Document.Application
   if ($null -eq $shell) { throw 'The interactive desktop has no activation interface.' }
-  if ([CodexDesktopShellIdentity]::Verify() -ne $expected) { throw 'The interactive desktop changed during activation preflight.' }
+  if ([CodexDesktopShellIdentity]::Verify($allowElevated) -ne $expected) { throw 'The interactive desktop changed during activation preflight.' }
   return $shell
 }
 "#;
@@ -444,8 +449,14 @@ $script:CodexCloseStarted=$false
 $script:CodexStartAttempted=$false
 try {
   ValidateApp $data.app $true
-  # Acquire and validate the unelevated broker before stopping anything.
-  try { $shell=DesktopShell } catch { throw ('CODEXX_STORE_BROKER_UNAVAILABLE: '+$_.Exception.Message) }
+  # Prefer the ordinary shell broker. Built-in Administrator accounts can have
+  # an elevated Explorer with no medium-integrity desktop at all; after the
+  # same-user/session identity checks, that shell can safely activate the
+  # selected registered package for this already elevated restart.
+  try { $shell=DesktopShell } catch {
+    try { $shell=DesktopShell $true }
+    catch { throw ('CODEXX_STORE_BROKER_UNAVAILABLE: '+$_.Exception.Message) }
+  }
   $wasRunning=@(AppProcesses $data.app.executable).Count -gt 0
   StopDesktop $data.app $true
   $script:CodexStartAttempted=$true
@@ -807,9 +818,9 @@ try {
 }
 
 fn restore_store(app: &WindowsDesktopApp) -> Result<u32, String> {
-    // Recovery never closes anything. Revalidate the ordinary desktop broker
-    // and activate only after confirming that the selected installation has
-    // no remaining process. Do not fall back to an elevated direct launch.
+    // Recovery never closes anything. Revalidate the desktop broker and
+    // activate only after confirming that the selected installation has no
+    // remaining process. Never fall back to an executable path launch.
     let result = powershell(
         &format!(
             r#"{DESKTOP_SHELL}
@@ -818,7 +829,10 @@ ValidateApp $data.app $true
 $existing=MainIdentity $data.app
 if ($null -ne $existing) {{ Emit $existing; return }}
 if (@(AppProcesses $data.app.executable).Count -gt 0) {{ throw 'Client processes remain; recovery did not create a duplicate instance.' }}
-$shell=DesktopShell
+try {{ $shell=DesktopShell }} catch {{
+  if (-not (IsElevated)) {{ throw }}
+  $shell=DesktopShell $true
+}}
 Emit (StartWithDesktopShell $data.app $shell)
 "#
         ),
@@ -1415,6 +1429,40 @@ function StopDesktop($app) { $global:stopped=$true }
             result["error"],
             "CODEXX_STORE_BROKER_UNAVAILABLE: fixture: no same-user unelevated shell"
         );
+    }
+
+    #[test]
+    fn elevated_store_restart_uses_verified_high_integrity_shell_fallback() {
+        let result = restart_fixture(
+            r#"
+$global:stopped=$false
+function IsElevated { $true }
+function ValidateApp($app, $allowElevated) { if (-not $allowElevated) { throw 'wrong validation mode' } }
+function DesktopShell([bool]$allowElevated=$false) {
+  if (-not $allowElevated) { throw 'fixture: medium broker unavailable' }
+  $shell=[pscustomobject]@{}
+  $shell | Add-Member -MemberType ScriptMethod -Name ShellExecute -Value {
+    param($target,$arguments,$directory,$verb,$show)
+    if (-not $global:stopped -or $target -cne 'shell:AppsFolder\OpenAI.Codex_2p2nqsd0c76g0!App' -or
+        $arguments -cne '' -or $directory -cne '' -or $verb -cne 'open' -or $show -ne 1) { throw 'unexpected elevated broker activation' }
+  }
+  $shell
+}
+function AppProcesses($exe) { [pscustomobject]@{ProcessId=123} }
+function StopDesktop($app, $requireCurrentUser) { $global:stopped=$true }
+function MainProcesses($exe) { [pscustomobject]@{ProcessId=4242} }
+function BoundProcess($entry,$exe) {
+  $process=[pscustomobject]@{}
+  $process | Add-Member -MemberType ScriptMethod -Name Dispose -Value {}
+  $process
+}
+"#,
+            false,
+        );
+        assert_eq!(result["handled"], true);
+        assert_eq!(result["ok"], true);
+        assert_eq!(result["wasRunning"], true);
+        assert_eq!(result["pid"], 4242);
     }
 
     #[test]

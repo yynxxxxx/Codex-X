@@ -8,6 +8,11 @@
 
 日志不得包含 Token、认证文件内容、用户数据或仅适用于某台电脑的隐私路径。
 
+## 2026-12-30：v1.3.41 Windows 高权限桌面重启修复
+
+- Windows Store 版 Codex 重启优先使用普通权限 Explorer；管理员桌面没有普通权限 Explorer 时，在校验同一用户、会话、完整性级别和已注册官方包身份后，复用已验证的高权限 Explorer 完成 `shell:AppsFolder` 激活。恢复启动也沿用同一策略，不改用未验证的可执行文件路径。
+- `scripts/test_windows_desktop_restart.ps1` 全部通过；`cargo check --manifest-path apps/desktop/src-tauri/Cargo.toml` 通过；目标 Rust 文件格式检查和差异检查通过。尚未在真实 MSI 安装环境执行手动升级测试。
+
 ## 2026-12-30：v1.3.40 推荐供应商预设动态同步与更新提醒增强
 
 - **版本号升级至 `v1.3.40`**：桌面端与根目录清单同步更新至 `1.3.40`（MSI 沿用原 `UpgradeCode` `1482a8e8-9217-517b-8528-93a6c90e0c2f`，支持从历史 `0.3.x` MSI 正常升级与在线更新）。

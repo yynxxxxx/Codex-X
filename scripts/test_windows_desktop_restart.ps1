@@ -43,6 +43,7 @@ $storeStart = Constant 'START_WITH_DESKTOP_SHELL'
 $storeRestart = Constant 'ELEVATED_STORE_RESTART'
 $storeCases = @(
   @{Name='elevated_store_restart_keeps_client_running_when_broker_preflight_fails';Expected=@{handled=$true;ok=$false;afterAttempt=$false;error='CODEXX_STORE_BROKER_UNAVAILABLE: fixture: no same-user unelevated shell'}},
+  @{Name='elevated_store_restart_uses_verified_high_integrity_shell_fallback';Expected=@{handled=$true;ok=$true;wasRunning=$true;pid=4242}},
   @{Name='elevated_store_restart_activates_verified_identity_after_preflight_and_stop';Expected=@{handled=$true;ok=$true;wasRunning=$true;pid=4242}},
   @{Name='elevated_store_activation_failure_reports_that_close_already_started';Expected=@{handled=$true;ok=$false;afterAttempt=$true;error='fixture activation failed after stop'}},
   @{Name='elevated_store_start_failure_without_an_old_process_still_requires_observation';Expected=@{handled=$true;ok=$false;afterAttempt=$true;error='fixture activation confirmation was delayed'}},
